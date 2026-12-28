@@ -93,7 +93,7 @@ final class Typed {
 
 ## 修改分支汇合后的值
 
-把条件和各分支一起写进标记。运行时只求值被选中的分支，补丁对结果生效一次。
+默认把条件和各分支一起写进标记。运行时只求值被选中的分支，补丁对结果生效一次。
 
 ```java
 @Patch(Joins.class)
@@ -126,6 +126,49 @@ final class JoinPatch {
 ```sh
 ./gradlew :examples:runJoins
 ./gradlew :examples:runJoinsAgent
+```
+
+## 外部跳入、循环结果和构造器
+
+下面三条规则节选自 [EdgePatch](examples/src/main/java/io/jflux/examples/EdgePatch.java)，
+目标是 [Edges](examples/src/main/java/vendor/Edges.java)。
+
+```java
+@Patch(Edges.class)
+final class EdgePatch {
+    @Rule(incoming = true)
+    static int choose(boolean flag, int a, int b) {
+        return match(Math.abs(b)) + 1;
+    }
+
+    static int sum(int n) {
+        int total = 0;
+        for (int i = 0; i < n; i++) total += i;
+        return match(total) * 2;
+    }
+
+    @Rule("<init>")
+    int init(int raw) {
+        return match(Math.abs(raw)) + 3;
+    }
+}
+```
+
+- 在 `Math.abs(flag ? a : b)` 中，选择 `a` 的分支会跳过 `b` 的读取，
+  直接进入共享调用，因此默认拒绝这种局部匹配。
+  加上 `@Rule(incoming = true)` 后，所有到达该调用的普通分支都会给结果加一。
+  这个选项不包括异常处理器入口。
+- 当选区包含回跳时，在模板中复述局部变量和循环结构即可定位原始指令。
+  原循环只执行一遍。`match(total) * 2` 在循环退出后将结果翻倍，零次迭代也适用。
+- `@Rule("<init>")` 按参数类型选择构造器重载。
+  也可以在模板类里直接写同参数的构造器，用 `when` 修改条件，
+  或用 [`match(text).trim()`](docs/usage.md#editing-constructors) 修改传给字段的值。
+  原有的 `super(...)` 或 `this(...)` 调用会保留，可以修改其实参。
+  调用完成前不能访问当前实例或添加异常处理器。暂不支持静态初始化块。
+
+```sh
+./gradlew :examples:runEdges
+./gradlew :examples:runEdgesAgent
 ```
 
 ## 在模板中添加异常处理
@@ -216,8 +259,8 @@ final class FlowPatch {
 这是实验性编译器。目标方法可以包含嵌套循环、switch 和异常处理器。
 `match` 或 `local` 选中的表达式可以跨越异常保护区的起止位置。
 原指令各自的保护范围保持不变，追加的运算沿用最后一条匹配指令的保护范围。
-汇合时每条路径都要提供一个类型兼容的值，匹配时要包含所有进入汇合点的分支。
-暂不支持外部跳入所选片段中间、片段内部回跳或直接改写构造器本身。
+汇合时每条路径都要提供类型兼容的值。外部跳入需显式开启，且操作数栈必须兼容。
+循环选区的跳转目标须位于选区内或指向选区出口。
 转换失败时原始字节保持不变。详见[使用指南](docs/usage.md)。
 
 编译器和 Agent 使用 JDK 25。持续集成在 Java 8、17、21、25 上运行离线改写后的示例，

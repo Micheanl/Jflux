@@ -1,5 +1,56 @@
 # JFlux benchmarks
 
+## Shared calls, constructors and loop back edges
+
+```sh
+./gradlew :benchmarks:compareEdges
+```
+
+[TicketRules](src/tickets/java/io/jflux/benchmarks/TicketRules.java)
+adds three to the absolute value assigned to a final field in `Ticket(int)`.
+The second rule includes both incoming branches to a shared `Math.abs`
+call. The third selects a complete counting loop and adds three to the
+result once, after the loop. Compare with the
+[hand edit](src/manual/java/vendor/Ticket.java). The
+[original](src/tickets/java/vendor/Ticket.java) omits all three additions.
+
+Each fork checks 4,096 seeded inputs, including integer overflow and loops
+with zero iterations. The loop oracle uses the arithmetic series formula.
+`construct` reads the field of a new, non-escaping ticket, so the JVM may
+eliminate the allocation. `sum` uses counts from −2 to 256.
+
+The full run uses three forks per method, one worker thread, four warmup
+iterations and five measurement iterations of 200 ms each. Results go to
+`benchmarks/build/reports/jmh/edges/{original,manual,jflux}.json`.
+Use `-Pquick=true` for a smoke test.
+
+### Edge measurements
+
+Two runs on OpenJDK 25.0.2, Linux x86-64, Ryzen 9 7945HX, using
+`taskset -c 8,10 ./gradlew --no-daemon :benchmarks:compareEdges`.
+Times are JMH means in ns/op. The range covers the six fork means in
+each row. Measured allocation stayed below 0.001 B/op.
+
+| Method | Variant | Run 1 | Run 2 | Fork range |
+| --- | --- | ---: | ---: | ---: |
+| choose | Original | 1.129 | 1.144 | 1.018–1.304 |
+| choose | Hand edit | 1.307 | 1.038 | 1.019–1.355 |
+| choose | JFlux | 1.049 | 1.085 | 1.017–1.187 |
+| construct | Original | 0.600 | 0.599 | 0.595–0.608 |
+| construct | Hand edit | 0.851 | 0.739 | 0.647–0.953 |
+| construct | JFlux | 0.641 | 0.604 | 0.598–0.683 |
+| sum | Original | 18.550 | 19.293 | 18.254–20.423 |
+| sum | Hand edit | 23.901 | 20.823 | 20.574–24.498 |
+| sum | JFlux | 23.938 | 21.581 | 20.477–24.210 |
+
+All three patched methods had the same `javap -p -s -c` instructions as
+the hand edits. With `-g:none` and targets 8, 17, 21 and 25, the class
+files differed in the loop exit stack map. JFlux retained the unused
+counter slot where javac dropped it. The loop took 0.2% and 3.6% longer
+than the hand edit in the two runs, with overlapping fork ranges. These
+samples do not establish a fixed overhead. The measurements exclude
+transformation time, agent startup and exception recovery on incoming paths.
+
 ## Branch joins and stack recovery
 
 ```sh
@@ -166,7 +217,8 @@ names printed by `javap`.
 
 ```bash
 ./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:patchFlow \
-    :benchmarks:patchHandlers :benchmarks:patchJoins :benchmarks:compileManualJava
+    :benchmarks:patchHandlers :benchmarks:patchJoins :benchmarks:patchEdges \
+    :benchmarks:compileManualJava
 bash scripts/verify-bytecode.sh
 ```
 

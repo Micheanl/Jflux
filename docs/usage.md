@@ -66,9 +66,9 @@ Put the complete choice inside the existing marker. For the target
 | `match(Math.abs(left ? a : b)) + 1` | Add one after the shared call |
 | `match(left ? a : b) + 1` | Add one before the shared call |
 | `match(b) + 1` | Add one only on the right arm |
-| `match(Math.abs(b)) + 1` | Rejected because another path reaches the call |
+| `match(Math.abs(b)) + 1` | Rejected by default because another path reaches the call |
 
-The matcher compares forward jumps, operand slots, switch keys and target
+The matcher compares jumps, operand slots, switch keys and target
 positions. Each path must produce exactly one compatible value. An edit
 at a join runs once for each evaluation of the selected expression. A
 different path that jumps directly to the same continuation skips the edit.
@@ -78,6 +78,86 @@ this also recognizes a simple `if/else` whose arms store to the same local
 and immediately read it at the join. The two stores keep their positions.
 See [JoinPatch](../examples/src/main/java/io/jflux/examples/JoinPatch.java)
 and the [integer switch tests](../core/src/test/java/io/jflux/core/SwitchJoinTest.java).
+
+### Including other branches
+
+Use `@Rule(incoming = true)` when the edit should also apply to paths
+entering the middle of the selection. In the example above the left arm
+skips the load of `b` and jumps straight to `Math.abs`.
+
+```java
+@Rule(incoming = true)
+static int choose(boolean left, int a, int b) {
+    return match(Math.abs(b)) + 1;
+}
+```
+
+Both arms now add one after the call. For `int x = left ? a : b`,
+`local(b) * 3` with the same option triples the value reaching the shared
+store. A shared reference store needs a compatible stack map type. If the
+store sits on a protection boundary, select the entire initializer instead.
+This option applies to `match` and `local`. It does not redirect exception
+handlers or allow other branches to enter a rewritten `when` condition.
+
+With a guarded expression, a branch entering after the initial save
+preserves its own pending operands. An exception raised before that
+branch enters the selection still goes to the original handlers.
+See [IncomingTest](../core/src/test/java/io/jflux/core/IncomingTest.java).
+
+### Selecting a loop
+
+Write the target loop up to the selected result. The template describes
+the existing instructions, including the jumps back to the loop header.
+
+```java
+static int sum(int n) {
+    int total = 0;
+    for (int i = 0; i < n; i++) total += i;
+    return match(total) * 2;
+}
+```
+
+The original loop runs in place. The multiplication runs once on exit,
+even when the loop executes zero iterations. Nested loops, `break` and
+`continue` can match when their destinations stay in the selection or
+reach its single exit. The local slots, increments and branch targets must
+match the compiled target. Keep new loops out of the replacement after
+the marker. See [BackEdgeTest](../core/src/test/java/io/jflux/core/BackEdgeTest.java).
+
+## Editing constructors
+
+Select an overload by its parameter types. Use a value-returning template
+method for arithmetic, exception recovery or a second edit on the same
+constructor. Its result replaces just the marked value.
+
+```java
+@Rule("<init>")
+int init(int raw) {
+    return match(Math.abs(raw)) + 3;
+}
+```
+
+For a condition or method-call expression, you can write a constructor
+directly in the patch class. For example, this edits the value in
+`this.text = text` in a target named `Label`.
+
+```java
+@Patch(Label.class)
+final class Trim {
+    Trim(String text) {
+        match(text).trim();
+    }
+}
+```
+
+You can put `@Rule(incoming = true)` or `@Rule(all = true)` directly on
+the template constructor for a `match` or `local` edit.
+Leave the implicit `Object()` call in the template. JFlux preserves the
+target's `super(...)` or `this(...)` and its field assignments. You can
+edit delegation arguments, but cannot access the receiver or install a
+handler until delegation completes. Static initializers are unsupported.
+See [ConstructorTest](../core/src/test/java/io/jflux/core/ConstructorTest.java)
+and [EdgePatch](../examples/src/main/java/io/jflux/examples/EdgePatch.java).
 
 ## Adding a handler to a selected expression
 
@@ -129,12 +209,12 @@ recovery. Earlier calls and array updates are never replayed.
 For `new StringBuilder(Integer.parseInt(left ? a : b))`, a handler around
 the parse can supply a fallback capacity. The original allocation and its
 duplicate references survive until the existing constructor call. If the
-handler rethrows, that constructor never runs. The constructor itself and
-its uninitialized `this` remain outside the supported set.
+handler rethrows, that constructor never runs. The allocation and invocation
+stay paired.
 
-The selected region must have one entry, forward internal branches and a
-compatible result. External jumps into its middle, unknown stack states
-and `when` edits moving conditions across protection boundaries are rejected.
+Each entry must have compatible operands and each normal exit must supply
+one result. JFlux rejects unknown stack states and `when` edits moving
+conditions across protection boundaries.
 A handler template must protect the entire selection. Keep loops, switches,
 parameter assignments, extra markers and lambdas out of the handler body.
 Use a separate `@Rule` for another edit.

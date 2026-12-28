@@ -34,7 +34,7 @@ jobs:
         run: |
           echo '621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c
       - name: Build and test offline and agent examples
-        run: ./gradlew --no-daemon clean build :benchmarks:patchTypes :benchmarks:patchFlow :benchmarks:patchHandlers :benchmarks:patchJoins :benchmarks:patchRecovery :benchmarks:compileManualJava
+        run: ./gradlew --no-daemon clean build :benchmarks:patchTypes :benchmarks:patchFlow :benchmarks:patchHandlers :benchmarks:patchJoins :benchmarks:patchRecovery :benchmarks:patchEdges :benchmarks:compileManualJava
       - name: Compare generated instructions with hand-edited Java
         run: bash scripts/verify-bytecode.sh
       - name: Check transformed classes on four JVMs

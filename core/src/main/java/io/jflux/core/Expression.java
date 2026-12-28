@@ -7,6 +7,7 @@ import java.lang.classfile.instruction.ArrayLoadInstruction;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.ConvertInstruction;
 import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.LoadInstruction;
@@ -16,6 +17,7 @@ import java.lang.classfile.instruction.StoreInstruction;
 import java.lang.classfile.instruction.TypeCheckInstruction;
 import java.lang.constant.ClassDesc;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -24,7 +26,7 @@ import static java.lang.constant.ConstantDescs.*;
 
 record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, int majorVersion) {
     List<Change> plan(Body source, Body rule, int offset, int marker, boolean local,
-                      boolean all, HandlerTemplate wrapper) {
+                      boolean all, boolean incoming, HandlerTemplate wrapper) {
         var template = rule.ops.subList(offset, rule.ops.size());
         marker -= offset;
         var signature = ((InvokeInstruction) template.get(marker)).typeSymbol();
@@ -32,12 +34,19 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         require(pattern.stream().anyMatch(op -> op instanceof LoadInstruction || op instanceof InvokeInstruction
                 || op instanceof FieldInstruction), "Expected a typed parameter, field or call");
         var selection = new Fragment(rule, offset, pattern);
-        ClassDesc value = selection.evaluate(this, null, signature.returnType());
+        var loop = selection.loop(signature.returnType());
+        ClassDesc value = loop == null ? selection.evaluate(this, null, signature.returnType()) : loop.result();
         require(signature.parameterCount() == 1 && signature.parameterType(0).equals(signature.returnType())
                 && signature.returnType().equals(value.isPrimitive() ? value : CD_Object), "Marker type mismatch");
         Fragment tail;
         if (wrapper == null) {
-            tail = tail(rule, template, marker, value);
+            var context = this;
+            if (loop != null) {
+                var slots = new HashMap<>(parameters);
+                slots.putAll(loop.locals());
+                context = new Expression(slots, templateClass, majorVersion);
+            }
+            tail = context.tail(rule, template, marker, value);
         } else {
             require(wrapper.result().equals(value), "Guarded rule must return the selected expression type");
             tail = null;
@@ -49,11 +58,29 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
             var counter = new Counter();
             int start = i - pattern.size();
             if (!selection.matches(source, start, counter)) continue;
-            require(source.singleEntry(start, local ? i + 1 : i), "External branch enters a matched expression");
-            if (wrapper == null) {
-                sites.add(Change.append(source, start, i, out -> tail.emit(out, counter)));
+            boolean shared = !source.singleEntry(start, local ? i + 1 : i);
+            if (shared) {
+                require(incoming, "External branch enters a matched expression; use @Rule(incoming = true) to include it");
+                for (int pos = start + 1; pos < (local ? i + 1 : i); pos++) {
+                    require(!source.predecessors(pos).contains(-1), "Exception handlers cannot enter an edit");
+                }
+            }
+            if ((loop != null || shared) && source.ops.get(i).opcode() == Opcode.IRETURN) {
+                require(source.returnType.equals(CD_int) || source.returnType.equals(value),
+                        "Edit must preserve the narrow return type");
+            }
+            boolean sharedStore = shared && local
+                    && source.predecessors(i).stream().anyMatch(j -> j < start || j >= start + pattern.size());
+            if (sharedStore) {
+                require(source.acceptsStore(i, value), "Incompatible reference type at incoming store");
+                require(!source.boundaries.contains(i), "Shared store crosses a protection boundary");
+            }
+            if (wrapper != null) {
+                sites.add(wrapper.wrap(source, start, i, counter, loop, sharedStore));
+            } else if (sharedStore) {
+                sites.add(Change.beforeStore(start, i, out -> tail.emit(out, counter)));
             } else {
-                sites.add(wrapper.wrap(source, start, i, counter));
+                sites.add(Change.append(source, start, i, out -> tail.emit(out, counter)));
             }
         }
         require(sites.size() == 1 || (all && !sites.isEmpty()), "Expected 1 site, found " + sites.size());
@@ -61,10 +88,15 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
     }
 
     private Fragment tail(Body rule, List<Instruction> template, int marker, ClassDesc value) {
-        require(template.getLast() instanceof ReturnInstruction ret && ret.typeKind() == kind(value),
-                "The edit must preserve the expression type");
-
-        var tail = template.subList(marker + 1, template.size() - 1);
+        int end = template.size() - 1;
+        if (rule.method.methodName().equalsString("<init>") && template.getLast().opcode() == Opcode.RETURN) {
+            var discard = kind(value).slotSize() == 2 ? Opcode.POP2 : Opcode.POP;
+            require(end > marker + 1 && template.get(--end).opcode() == discard, "Expected a value expression");
+        } else {
+            require(template.getLast() instanceof ReturnInstruction ret && ret.typeKind() == kind(value),
+                    "The edit must preserve the expression type");
+        }
+        var tail = template.subList(marker + 1, end);
         if (!tail.isEmpty() && tail.getFirst() instanceof TypeCheckInstruction cast
                 && cast.opcode() == Opcode.CHECKCAST && cast.type().matches(value)) {
             tail = tail.subList(1, tail.size());
@@ -73,7 +105,7 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         if (value.equals(CD_boolean) && negation(tail)) {
             tail = List.of(ConstantInstruction.ofIntrinsic(Opcode.ICONST_1), OperatorInstruction.of(Opcode.IXOR));
         }
-        var replacement = new Fragment(rule, rule.ops.size() - 1 - tail.size(), tail);
+        var replacement = new Fragment(rule, rule.ops.size() - template.size() + end - tail.size(), tail);
         var result = replacement.evaluate(this, value, value);
         require(value.equals(result), "Cannot change " + value.displayName() + " to " + result.displayName());
         return replacement;
@@ -99,6 +131,12 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
             } else if (a instanceof LoadInstruction load) {
                 if (!(b instanceof LoadInstruction other) || load.slot() != other.slot()
                         || load.typeKind() != other.typeKind()) return false;
+            } else if (a instanceof StoreInstruction store) {
+                if (!(b instanceof StoreInstruction other) || store.slot() != other.slot()
+                        || store.typeKind() != other.typeKind()) return false;
+            } else if (a instanceof IncrementInstruction inc) {
+                if (!(b instanceof IncrementInstruction other) || inc.slot() != other.slot()
+                        || inc.constant() != other.constant()) return false;
             } else if (a.opcode() != b.opcode()) {
                 return false;
             } else if (a instanceof InvokeInstruction call) {

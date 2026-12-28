@@ -74,12 +74,12 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
         }
     }
 
-    Change wrap(Body source, int from, int to, Counter counter) {
+    Change wrap(Body source, int from, int to, Counter counter, Fragment.Loop loop, boolean sharedStore) {
         boolean direct = from == 0 && to + 1 == source.ops.size() && source.handlers.isEmpty()
                 && source.ops.get(to) instanceof ReturnInstruction ret
                 && ret.typeKind() == TypeKind.from(result).asLoadable();
-        return new Change(from, direct ? to + 1 : to, true,
-                stack -> new Site(source, from, to, counter, stack, direct));
+        return new Change(from, direct || sharedStore ? to + 1 : to, true,
+                stack -> new Site(source, from, to, counter, stack, direct, loop, sharedStore));
     }
 
     private record Segment(Label start, Label end, int position) {}
@@ -92,7 +92,9 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
         private final Counter counter;
         private final List<TypeKind> stack;
         private final boolean direct;
+        private final boolean sharedStore;
         private final Fragment.Exit exit;
+        private final Fragment.Loop loop;
         private final List<Segment> segments = new ArrayList<>();
         private final List<Cleanup> cleanups = new ArrayList<>();
         private Label begin;
@@ -100,30 +102,40 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
         private int localShift;
         private int[] saved;
 
-        Site(Body source, int from, int to, Counter counter, List<TypeKind> stack, boolean direct) {
+        Site(Body source, int from, int to, Counter counter, List<TypeKind> stack, boolean direct,
+             Fragment.Loop loop, boolean sharedStore) {
             this.source = source;
             this.from = from;
             this.to = to;
             this.counter = counter;
             this.stack = stack;
             this.direct = direct;
+            this.sharedStore = sharedStore;
+            this.loop = loop;
             this.exit = new Fragment.Exit(source, to);
         }
 
         @Override
         public void accept(CodeBuilder out, Instruction op, int index) {
-            if (index == to) return;
+            if (index == to) {
+                if (sharedStore) {
+                    complete(out);
+                    out.with(op);
+                }
+                return;
+            }
             if (index == from) {
                 saved = new int[stack.size()];
                 for (int i = stack.size() - 1; i >= 0; i--) {
                     saved[i] = out.allocateLocal(stack.get(i));
-                    out.storeLocal(stack.get(i), saved[i]);
                 }
+                savePrefix(out);
                 for (int i = code.firstLocal; i < code.maxLocals; i++) {
                     int slot = out.allocateLocal(TypeKind.INT);
                     if (i == code.firstLocal) localShift = slot - i;
                 }
                 begin = out.newBoundLabel();
+                exit.header(from, begin);
                 resume = out.newLabel();
             }
             exit.copy(out, op, index);
@@ -131,13 +143,26 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
                 var boundary = out.newBoundLabel();
                 segments.add(new Segment(segments.isEmpty() ? begin : segments.getLast().end, boundary, index));
             }
-            if (index + 1 == to) {
-                copy(out, marker + 1, null);
-                if (!direct) {
-                    out.labelBinding(resume);
-                    restore(out);
-                }
+            if (index + 1 == to && !sharedStore) complete(out);
+        }
+
+        private void complete(CodeBuilder out) {
+            if (loop != null) {
+                loop.locals().forEach((number, type) -> {
+                    var kind = TypeKind.from(type).asLoadable();
+                    out.loadLocal(kind, number).storeLocal(kind, slot(number));
+                });
             }
+            copy(out, marker + 1, null);
+            if (!direct) {
+                out.labelBinding(resume);
+                restore(out);
+            }
+        }
+
+        @Override
+        public void savePrefix(CodeBuilder out) {
+            for (int i = saved.length - 1; i >= 0; i--) out.storeLocal(stack.get(i), saved[i]);
         }
 
         private void restore(CodeBuilder out) {

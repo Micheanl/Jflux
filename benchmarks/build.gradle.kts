@@ -18,6 +18,8 @@ val divisions = sourceSets.create("divisions")
 val handlers = sourceSets.create("handlers")
 val choices = sourceSets.create("choices")
 val joins = sourceSets.create("joins")
+val tickets = sourceSets.create("tickets")
+val edges = sourceSets.create("edges")
 val compiler = configurations.create("compiler") { isTransitive = false }
 
 val examples = project(":examples").layout.buildDirectory
@@ -36,8 +38,10 @@ dependencies {
     add(handlers.compileOnlyConfigurationName, divisions.output)
     add(choices.compileOnlyConfigurationName, project(":api"))
     add(joins.compileOnlyConfigurationName, choices.output)
+    add(tickets.compileOnlyConfigurationName, project(":api"))
+    add(edges.compileOnlyConfigurationName, tickets.output)
     add(jmh.compileOnlyConfigurationName, original)
-    for (suite in listOf(jmh, typed, flow, handlers, joins)) {
+    for (suite in listOf(jmh, typed, flow, handlers, joins, edges)) {
         add(suite.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
         add(suite.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
     }
@@ -102,7 +106,7 @@ fun measurements(suite: SourceSet, variants: Map<String, FileCollection>, prefix
             args("-f", "1", "-wi", "1", "-i", "1", "-w", "100ms", "-r", "100ms")
         } else {
             val duration = when (suite) {
-                handlers, joins -> "200ms"
+                handlers, joins, edges -> "200ms"
                 typed -> "250ms"
                 else -> "300ms"
             }
@@ -148,6 +152,12 @@ val joinRuns = measurements(joins, mapOf(
     )
 ), "Joins")
 
+val edgeRuns = measurements(edges, mapOf(
+    "original" to tickets.output,
+    "manual" to manual.output,
+    "jflux" to patchFixture("Edges", tickets, "Ticket", "TicketRules")
+), "Edges")
+
 tasks.register("compare") {
     group = "benchmark"
     description = "Compare original, hand-edited, JFlux and SpongePowered Mixin bytecode with JMH."
@@ -176,6 +186,12 @@ tasks.register("compareJoins") {
     group = "benchmark"
     description = "Compare branch joins and recovery with a pending long operand."
     dependsOn(joinRuns)
+}
+
+tasks.register("compareEdges") {
+    group = "benchmark"
+    description = "Compare a patched constructor, shared call and loop with hand edits."
+    dependsOn(edgeRuns)
 }
 
 tasks.jar {

@@ -5,6 +5,8 @@ import java.lang.classfile.Instruction;
 import java.lang.classfile.Label;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.TypeKind;
+import java.lang.classfile.attribute.StackMapFrameInfo.ObjectVerificationTypeInfo;
+import java.lang.classfile.attribute.StackMapFrameInfo.SimpleVerificationTypeInfo;
 import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.LookupSwitchInstruction;
 import java.lang.classfile.instruction.SwitchCase;
@@ -12,9 +14,11 @@ import java.lang.classfile.instruction.TableSwitchInstruction;
 import java.lang.constant.ClassDesc;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 import static io.jflux.core.Weaver.require;
@@ -91,6 +95,51 @@ record Fragment(Body body, int start, List<Instruction> ops) {
         return result;
     }
 
+    private boolean hasBackEdge() {
+        boolean loop = false;
+        for (int i = 0; i < ops.size(); i++) {
+            for (var edge : edges(ops.get(i))) {
+                require(edge.target >= 0 && edge.target <= ops.size(), "Branch leaves the selection");
+                if (edge.target <= i) loop = true;
+            }
+        }
+        return loop;
+    }
+
+    record Loop(ClassDesc result, Map<Integer, ClassDesc> locals) {}
+
+    Loop loop(ClassDesc expected) {
+        if (!hasBackEdge()) return null;
+        for (var op : ops) {
+            switch (op.opcode().kind()) {
+                case LOAD, STORE, INCREMENT, BRANCH, TABLE_SWITCH, LOOKUP_SWITCH, CONSTANT,
+                     FIELD_ACCESS, ARRAY_LOAD, ARRAY_STORE, STACK, CONVERT, OPERATOR, TYPE_CHECK -> {}
+                case INVOKE -> require(op.opcode() != Opcode.INVOKESPECIAL, "Cannot select special calls");
+                default -> throw new IllegalArgumentException("Unsupported loop instruction: " + op.opcode());
+            }
+        }
+        int exit = start + ops.size();
+        var frame = StackProbe.frames(body.method, Set.of(exit)).get(exit);
+        var locals = new LinkedHashMap<Integer, ClassDesc>();
+        int slot = 0;
+        for (var local : frame.locals()) {
+            if (local == SimpleVerificationTypeInfo.TOP || local == SimpleVerificationTypeInfo.UNINITIALIZED_THIS) {
+                slot++;
+                continue;
+            }
+            var kind = StackProbe.kind(local);
+            if (slot >= body.firstLocal) {
+                locals.put(slot, local instanceof ObjectVerificationTypeInfo ref ? ref.classSymbol() : kind.upperBound());
+            }
+            slot += kind.slotSize();
+        }
+        var stack = frame.stack();
+        require(stack.size() == 1, "Expected one value after the loop");
+        var value = stack.getFirst();
+        require(StackProbe.kind(value) == TypeKind.from(expected).asLoadable(), "Loop result type mismatch");
+        return new Loop(value instanceof ObjectVerificationTypeInfo ref ? ref.classSymbol() : expected, locals);
+    }
+
     private List<ClassDesc> merge(int join, List<ClassDesc> left, List<ClassDesc> right) {
         if (left == null) return right;
         if (right == null) return left;
@@ -143,15 +192,24 @@ record Fragment(Body body, int start, List<Instruction> ops) {
         private final Body body;
         private final int end;
         private Label join;
+        private int header = -1;
+        private Label entry;
 
         Exit(Body body, int end) {
             this.body = body;
             this.end = end;
         }
 
+        void header(int position, Label entry) {
+            this.header = position;
+            this.entry = entry;
+        }
+
         void copy(CodeBuilder out, Instruction op, int position) {
             out.with(redirect(op, target -> {
-                if (body.position(target) != end) return target;
+                int destination = body.position(target);
+                if (destination == header) return entry;
+                if (destination != end) return target;
                 if (join == null) join = out.newLabel();
                 return join;
             }));

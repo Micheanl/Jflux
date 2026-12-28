@@ -100,8 +100,8 @@ scaled. See the [target](examples/src/main/java/vendor/Types.java) and the
 
 ## Editing a value where branches meet
 
-Select the entire choice, including its condition. Only the chosen arm
-runs. The edit applies once to its result.
+By default, select the entire choice, including its condition. Only the
+chosen arm runs. The edit applies once to its result.
 
 ```java
 @Patch(Joins.class)
@@ -137,6 +137,51 @@ its own exceptions propagate.
 ```sh
 ./gradlew :examples:runJoins
 ./gradlew :examples:runJoinsAgent
+```
+
+## Shared entries, loop results and constructors
+
+Three rules from [EdgePatch](examples/src/main/java/io/jflux/examples/EdgePatch.java)
+target [Edges](examples/src/main/java/vendor/Edges.java).
+
+```java
+@Patch(Edges.class)
+final class EdgePatch {
+    @Rule(incoming = true)
+    static int choose(boolean flag, int a, int b) {
+        return match(Math.abs(b)) + 1;
+    }
+
+    static int sum(int n) {
+        int total = 0;
+        for (int i = 0; i < n; i++) total += i;
+        return match(total) * 2;
+    }
+
+    @Rule("<init>")
+    int init(int raw) {
+        return match(Math.abs(raw)) + 3;
+    }
+}
+```
+
+- In `Math.abs(flag ? a : b)`, the left arm jumps straight to the shared
+  call. JFlux rejects this partial selection by default. With
+  `@Rule(incoming = true)`, every normal branch reaching that call gets
+  the extra one. Exception handler entries remain excluded.
+- Repeat the locals and loop structure in the template to match a region
+  containing a back edge. The original loop runs once. `match(total) * 2`
+  doubles the result at exit, including the zero-iteration case.
+- `@Rule("<init>")` selects the constructor by parameter types. You can also
+  use the template's own constructor with the same parameters to write
+  `when` or [`match(text).trim()`](docs/usage.md#editing-constructors).
+  JFlux preserves the target's `super(...)` or `this(...)` call.
+  You can edit its arguments. Until that call completes, you cannot access
+  the receiver or install a handler. Static initializers remain unsupported.
+
+```sh
+./gradlew :examples:runEdges
+./gradlew :examples:runEdgesAgent
 ```
 
 ## Adding exception handlers
@@ -232,10 +277,10 @@ exception handlers.
 The expression selected by `match` or `local` may cross the start or end
 of a protected region. Each original instruction keeps its own protection.
 Appended operations inherit the protection of the final matched instruction.
-Every selected path must supply one compatible value at the join.
-Include all incoming arms. An external jump into the middle, a backward
-jump within the selected expression or a direct constructor edit is
-unsupported. A rejected edit leaves the original bytes unchanged.
+Every selected path must supply a compatible value at the join.
+External entries require explicit opt-in and compatible stack states.
+Loop selections must keep their jumps within the selected region or reach
+its exit. A rejected edit leaves the original bytes unchanged.
 See the [usage guide](docs/usage.md) for the supported forms.
 
 The compiler and agent run on JDK 25. CI exercises offline output on Java 8,

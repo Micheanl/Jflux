@@ -13,14 +13,13 @@ import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.TypeKind;
-import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
-import java.lang.classfile.instruction.StoreInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,23 +34,29 @@ public final class Weaver {
         }
     }
 
-    private record RuleMethod(MethodModel method, String name, boolean all) {
+    private record RuleMethod(MethodModel method, String name, boolean all, boolean incoming) {
         static RuleMethod read(MethodModel method) {
             String name = method.methodName().stringValue();
             boolean all = false;
+            boolean incoming = false;
             var annotations = method.findAttribute(Attributes.runtimeInvisibleAnnotations());
             if (annotations.isPresent()) {
                 for (var annotation : annotations.get().annotations()) {
                     if (!annotation.className().equalsString(Rule.class.descriptorString())) continue;
                     for (var entry : annotation.elements()) {
-                        if (entry.value() instanceof AnnotationValue.OfString alias && !alias.stringValue().isEmpty()) {
-                            name = alias.stringValue();
+                        switch (entry.name().stringValue()) {
+                            case "value" -> {
+                                String alias = ((AnnotationValue.OfString) entry.value()).stringValue();
+                                if (!alias.isEmpty()) name = alias;
+                            }
+                            case "all" -> all = ((AnnotationValue.OfBoolean) entry.value()).booleanValue();
+                            case "incoming" -> incoming = ((AnnotationValue.OfBoolean) entry.value()).booleanValue();
+                            default -> throw new IllegalArgumentException("Unknown rule option " + entry.name());
                         }
-                        if (entry.value() instanceof AnnotationValue.OfBoolean flag) all = flag.booleanValue();
                     }
                 }
             }
-            return new RuleMethod(method, name, all);
+            return new RuleMethod(method, name, all, incoming);
         }
     }
 
@@ -98,11 +103,13 @@ public final class Weaver {
         }
         var grouped = new HashMap<Signature, List<RuleMethod>>();
         for (var rule : rules.methods()) {
-            if (rule.methodName().equalsString("<init>")) continue;
+            boolean constructor = rule.methodName().equalsString("<init>");
+            if (constructor && !Constructor.isTemplate(rule)) continue;
             require(!rule.methodName().equalsString("<clinit>"), "Static initializers in templates are unsupported");
             var definition = RuleMethod.read(rule);
             String name = definition.name;
-            require(!name.startsWith("<"), "Cannot patch initializers");
+            require(!constructor || name.equals("<init>"), "A constructor template must target a constructor");
+            require(!name.startsWith("<") || name.equals("<init>"), "Cannot patch static initializers");
             var candidates = methods.getOrDefault(name, List.of()).stream()
                     .filter(method -> matchesParameters(owner, method, rule)).toList();
             String signature = name + rule.methodType().stringValue();
@@ -146,40 +153,46 @@ public final class Weaver {
         }
         var source = new Body(method);
         var edits = new ArrayList<Change>();
+        var constructor = method.methodName().equalsString("<init>") ? new LinkedHashMap<Change, Body>() : null;
         for (var rule : rules) {
             var expression = new Expression(parameters, rule.method.parent().orElseThrow().thisClass().asSymbol(),
                     target.majorVersion());
-            planRule(source, rule.method, expression, edits, rule.all);
+            int first = edits.size();
+            var template = new Body(rule.method);
+            planRule(source, rule, template, expression, edits);
+            if (constructor != null) {
+                for (int i = first; i < edits.size(); i++) constructor.put(edits.get(i), template);
+            }
         }
-        return Change.combine(method, edits);
+        if (constructor != null) Constructor.check(source, constructor);
+        return Change.combine(source, edits);
     }
 
-    private static void planRule(Body source, MethodModel rule, Expression expression, List<Change> edits, boolean all) {
-        var template = new Body(rule);
-        int start = 0;
-        for (int i = 0; i < template.ops.size(); i++) {
+    private static void planRule(Body source, RuleMethod definition, Body template, Expression expression, List<Change> edits) {
+        int start = Constructor.templateStart(template);
+        int count = edits.size();
+        for (int i = start; i < template.ops.size(); i++) {
             var op = template.ops.get(i);
-            require(!(op instanceof StoreInstruction || op instanceof IncrementInstruction),
-                    "Assignments inside templates are unsupported");
             if (Counter.isIndex(op)) continue;
             if (!(op instanceof InvokeInstruction call)
                     || call.opcode() != Opcode.INVOKESTATIC || !call.owner().matches(MARKERS)) continue;
             String name = call.name().stringValue();
             if (name.equals("when") && call.type().equalsString("(ZZ)V")) {
-                require(!all, "all=true only applies to match or local");
+                require(!definition.all && !definition.incoming, "all and incoming only apply to match or local");
                 edits.add(Comparison.plan(source, template, start, i, expression));
                 start = i + 1;
             } else if (name.equals("match") || name.equals("local")) {
                 var wrapper = template.handlers.isEmpty() ? null
-                        : new HandlerTemplate(template, start, i, rule.methodTypeSymbol().returnType(), expression);
-                edits.addAll(expression.plan(source, template, start, i, name.equals("local"), all, wrapper));
+                        : new HandlerTemplate(template, start, i, template.returnType, expression);
+                edits.addAll(expression.plan(source, template, start, i, name.equals("local"),
+                        definition.all, definition.incoming, wrapper));
                 return;
             } else {
                 throw new IllegalArgumentException("Unsupported marker " + name);
             }
         }
         require(template.handlers.isEmpty(), "A guarded template needs a match or local expression");
-        require(start > 0 && start + 1 == template.ops.size() && template.ops.get(start).opcode() == Opcode.RETURN,
+        require(edits.size() > count && start + 1 == template.ops.size() && template.ops.get(start).opcode() == Opcode.RETURN,
                 "Expected when statements or a final match/local expression");
     }
 

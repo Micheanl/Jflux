@@ -8,6 +8,7 @@ import java.lang.classfile.MethodModel;
 import java.lang.classfile.TypeKind;
 import java.lang.classfile.attribute.CodeAttribute;
 import java.lang.classfile.attribute.StackMapFrameInfo.ObjectVerificationTypeInfo;
+import java.lang.classfile.attribute.StackMapFrameInfo.SimpleVerificationTypeInfo;
 import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.ExceptionCatch;
 import java.lang.classfile.instruction.IncrementInstruction;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 final class Body {
+    final MethodModel method;
     private final CodeModel code;
     final ClassDesc returnType;
     final List<Instruction> ops = new ArrayList<>();
@@ -37,6 +39,7 @@ final class Body {
     private final Map<Integer, List<Integer>> increments = new HashMap<>();
 
     Body(MethodModel method) {
+        this.method = method;
         firstLocal = method.methodTypeSymbol().parameterList().stream()
                 .mapToInt(t -> TypeKind.from(t).slotSize()).sum()
                 + (method.flags().has(AccessFlag.STATIC) ? 0 : 1);
@@ -96,6 +99,16 @@ final class Body {
         return ConstantDescs.CD_Object;
     }
 
+    boolean acceptsStore(int position, ClassDesc value) {
+        if (value.isPrimitive() || value.equals(ConstantDescs.CD_Object)) return true;
+        return code.findAttribute(Attributes.stackMapTable()).stream()
+                .flatMap(table -> table.entries().stream())
+                .filter(frame -> position(frame.target()) == position && !frame.stack().isEmpty())
+                .map(frame -> frame.stack().getLast())
+                .anyMatch(top -> top == SimpleVerificationTypeInfo.NULL
+                        || top instanceof ObjectVerificationTypeInfo ref && ref.classSymbol().equals(value));
+    }
+
     boolean isCounter(int slot, int position) {
         var updates = increments.get(slot);
         if (updates == null) return false;
@@ -112,9 +125,13 @@ final class Body {
         return false;
     }
 
+    List<Integer> predecessors(int position) {
+        return incoming.getOrDefault(position, List.of());
+    }
+
     boolean singleEntry(int start, int end) {
         for (int i = start + 1; i < end; i++) {
-            for (int from : incoming.getOrDefault(i, List.of())) {
+            for (int from : predecessors(i)) {
                 if (from < start || from >= end) return false;
             }
         }

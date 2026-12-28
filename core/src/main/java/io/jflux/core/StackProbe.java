@@ -6,6 +6,7 @@ import java.lang.classfile.Instruction;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.TypeKind;
 import java.lang.classfile.attribute.CodeAttribute;
+import java.lang.classfile.attribute.StackMapFrameInfo;
 import java.lang.classfile.attribute.StackMapFrameInfo.ObjectVerificationTypeInfo;
 import java.lang.classfile.attribute.StackMapFrameInfo.SimpleVerificationTypeInfo;
 import java.lang.classfile.attribute.StackMapFrameInfo.UninitializedVerificationTypeInfo;
@@ -23,17 +24,25 @@ final class StackProbe {
     static Map<Integer, List<TypeKind>> stacks(MethodModel method, Set<Integer> starts) {
         if (starts.isEmpty()) return Map.of();
         if (starts.equals(Set.of(0))) return Map.of(0, List.of());
+        var result = new HashMap<Integer, List<TypeKind>>();
+        frames(method, starts).forEach((index, frame) ->
+                result.put(index, frame.stack().stream().map(StackProbe::kind).toList()));
+        return Map.copyOf(result);
+    }
 
+    static Map<Integer, StackMapFrameInfo> frames(MethodModel method, Set<Integer> starts) {
         var file = ClassFile.of(ClassFile.StackMapsOption.GENERATE_STACK_MAPS);
-        var owner = method.parent().orElseThrow().thisClass().asSymbol();
-        var bytes = file.build(owner, builder -> builder.withMethodBody(method.methodName().stringValue(),
+        var owner = method.parent().orElseThrow();
+        var bytes = file.build(owner.thisClass().asSymbol(), builder -> {
+            owner.superclass().ifPresent(builder::withSuperclass);
+            builder.withMethodBody(method.methodName().stringValue(),
                 method.methodTypeSymbol(), method.flags().flagsMask(), out -> {
                     int index = 0;
                     for (var element : method.code().orElseThrow()) {
                         if (element instanceof Instruction op) {
-                            if (index > 0 && starts.contains(index)) {
+                            if (starts.contains(index)) {
                                 var next = out.newLabel();
-                                out.goto_(next).labelBinding(next).lineNumber(index);
+                                out.goto_(next).labelBinding(next).lineNumber(index + 1);
                             }
                             out.with(op);
                             index++;
@@ -41,25 +50,25 @@ final class StackProbe {
                             out.with(element);
                         }
                     }
-                }));
+                });
+        });
         var code = (CodeAttribute) file.parse(bytes).methods().getFirst().code().orElseThrow();
         var sites = new HashMap<Integer, Integer>();
         code.findAttribute(Attributes.lineNumberTable()).ifPresent(table ->
-                table.lineNumbers().forEach(line -> sites.put(line.startPc(), line.lineNumber())));
+                table.lineNumbers().forEach(line -> sites.put(line.startPc(), line.lineNumber() - 1)));
 
-        var result = new HashMap<Integer, List<TypeKind>>();
-        if (starts.contains(0)) result.put(0, List.of());
+        var result = new HashMap<Integer, StackMapFrameInfo>();
         code.findAttribute(Attributes.stackMapTable()).ifPresent(table -> {
             for (var frame : table.entries()) {
                 Integer index = sites.get(code.labelToBci(frame.target()));
-                if (index != null) result.put(index, frame.stack().stream().map(StackProbe::kind).toList());
+                if (index != null) result.put(index, frame);
             }
         });
         if (!result.keySet().equals(starts)) throw new IllegalArgumentException("Missing stack frame at patch site");
         return Map.copyOf(result);
     }
 
-    private static TypeKind kind(VerificationTypeInfo type) {
+    static TypeKind kind(VerificationTypeInfo type) {
         return switch (type) {
             case SimpleVerificationTypeInfo.INTEGER -> TypeKind.INT;
             case SimpleVerificationTypeInfo.FLOAT -> TypeKind.FLOAT;

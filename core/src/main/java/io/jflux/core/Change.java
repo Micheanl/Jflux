@@ -14,7 +14,9 @@ import java.lang.classfile.instruction.ExceptionCatch;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -23,6 +25,9 @@ import static io.jflux.core.Weaver.require;
 record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Action> bind) {
     interface Action {
         void accept(CodeBuilder out, Instruction op, int index);
+        default void savePrefix(CodeBuilder out) {
+            throw new IllegalStateException("Expected a guarded edit");
+        }
         default void finish(CodeBuilder out) {}
     }
 
@@ -42,7 +47,15 @@ record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Acti
         });
     }
 
-    static CodeTransform combine(MethodModel method, List<Change> edits) {
+    static Change beforeStore(int start, int store, Consumer<CodeBuilder> emit) {
+        return new Change(start, store + 1, false, stack -> (out, op, index) -> {
+            if (index == store) emit.accept(out);
+            out.with(op);
+        });
+    }
+
+    static CodeTransform combine(Body body, List<Change> edits) {
+        var method = body.method;
         var sorted = edits.stream().sorted(Comparator.comparingInt(Change::start)).toList();
         var guardedSites = new HashSet<Integer>();
         int end = 0;
@@ -51,10 +64,11 @@ record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Acti
             end = edit.end;
             if (edit.guarded) guardedSites.add(edit.start);
         }
-        var stacks = StackProbe.stacks(method, guardedSites);
+        var incoming = new Incoming(body, sorted, guardedSites);
         var transform = CodeTransform.ofStateful(() -> new CodeTransform() {
             private final List<ExceptionCatch> outer = new ArrayList<>();
-            private final List<Action> handlers = new ArrayList<>();
+            private final Map<Integer, Action> handlers = new LinkedHashMap<>();
+            private final Incoming.Routes routes = incoming.new Routes();
             private Action active;
             private int instruction;
             private int next;
@@ -63,13 +77,17 @@ record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Acti
             public void accept(CodeBuilder out, CodeElement element) {
                 if (!guardedSites.isEmpty() && element instanceof ExceptionCatch entry) {
                     outer.add(entry);
-                } else if (element instanceof Instruction op && next < sorted.size()) {
+                } else if (element instanceof Instruction op) {
+                    if (next == sorted.size()) {
+                        routes.copy(out, op);
+                        return;
+                    }
                     var edit = sorted.get(next);
                     if (instruction == edit.start) {
-                        active = edit.bind.apply(stacks.getOrDefault(edit.start, List.of()));
-                        if (edit.guarded) handlers.add(active);
+                        active = edit.bind.apply(incoming.stack(edit.start));
+                        if (edit.guarded) handlers.put(edit.start, active);
                     }
-                    if (instruction < edit.start) out.with(op);
+                    if (instruction < edit.start) routes.copy(out, op);
                     else active.accept(out, op, instruction);
                     if (++instruction == edit.end) next++;
                 } else {
@@ -79,7 +97,8 @@ record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Acti
 
             @Override
             public void atEnd(CodeBuilder out) {
-                handlers.forEach(handler -> handler.finish(out));
+                routes.emit(out, handlers);
+                handlers.values().forEach(handler -> handler.finish(out));
                 outer.forEach(out::with);
             }
         });
