@@ -164,12 +164,45 @@ final class EdgePatch {
   也可以在模板类里直接写同参数的构造器，用 `when` 修改条件，
   或用 [`match(text).trim()`](docs/usage.md#editing-constructors) 修改传给字段的值。
   原有的 `super(...)` 或 `this(...)` 调用会保留，可以修改其实参。
-  调用完成前不能访问当前实例或添加异常处理器。暂不支持静态初始化块。
+  调用完成前不能访问当前实例或添加异常处理器。
 
 ```sh
 ./gradlew :examples:runEdges
 ./gradlew :examples:runEdgesAgent
 ```
+
+## 静态块和字段初始化
+
+在补丁类里直接写同名、同类型字段，并保留目标字段的 `static` 属性。
+用 `match` 选中完整的初始化表达式，在普通 `static` 块里用 `when` 修改条件。
+
+```java
+@Patch(Defaults.class)
+final class DefaultsPatch {
+    static int limit = match(Math.abs(-7)) + 3;
+    String label = match("  JFlux  ").trim();
+    String title = match(Defaults.readLabel()).trim();
+
+    static {
+        when(limit > 8, limit > 10);
+    }
+}
+```
+
+[原类](examples/src/main/java/vendor/Defaults.java) 中有两个字段都用 `Math.abs(-7)` 初始化。
+这个[补丁](examples/src/main/java/io/jflux/examples/DefaultsPatch.java) 只把 `limit` 改成 10，
+`otherLimit` 仍然是 7。静态块按新条件计算出 `capacity = 10`。
+实例字段在原位置写入，后面的字段能读到处理后的值。通过 `this(...)` 委派时只初始化一次。
+
+只写字段时，规则覆盖所有直接初始化实例的构造器。补丁类中如果声明了带参数的构造器，
+则按构造器签名分别匹配。静态块中的算术表达式和异常处理可以用 [`@Rule("<clinit>")`](docs/usage.md#static-blocks-and-fields)。
+编译期常量可能已经内联到其他类，JFlux 会拒绝改写带有 `ConstantValue` 的字段。
+
+```sh
+./gradlew :examples:runDefaults :examples:runDefaultsAgent
+```
+
+织入耗时与 Agent 启动开销分开测量，详见[基准报告](benchmarks/README.md#weaving-and-agent-startup)。
 
 ## 在模板中添加异常处理
 

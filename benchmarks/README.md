@@ -1,5 +1,119 @@
 # JFlux benchmarks
 
+## Weaving and agent startup
+
+These measurements cover different operations. The compiler transforms
+class bytes and verifies the result. The startup agent reads a prepared
+archive, checks the original bytes and returns the replacement at class
+definition. An application using the offline output can skip the agent.
+
+### Weaving time
+
+```sh
+./gradlew :benchmarks:measureWeave
+./gradlew :benchmarks:measureWeave -PweaveTargets=Combat,Edges
+```
+
+[WeaveBenchmark](src/weave/java/io/jflux/benchmarks/WeaveBenchmark.java)
+preloads the target and template bytes, transforms a sample and runs its
+demo in an isolated loader before timing. Each operation calls `Weaver.apply`
+on the same original bytes. It includes parsing, matching, rewriting and
+verification. JVM startup, file I/O and ZIP creation are outside the timer.
+
+The full configuration uses JMH 1.37, one thread, two forks, 20 warmup
+iterations and five measured iterations of 500 ms each. Shorter warmups
+left `Edges` compiling during measurement. Use `-Pquick=true` for a smoke
+test. Save `benchmarks/build/reports/jmh/weave.json` between runs.
+
+Two runs on Linux x86-64, Ryzen 9 7945HX, OpenJDK 25.0.2, using
+`taskset -c 12,14 ./gradlew --offline --no-daemon :benchmarks:measureWeave`.
+The baseline used the same benchmark harness with compiler revision
+[`7061e7f`](https://github.com/Micheanl/Jflux/commit/7061e7ff7d44cbc4d40b53563d5948ebaacc3e7d)
+and `-PweaveTargets=Combat,Edges`. Both pairs of input class files were
+byte-identical across revisions. The older compiler rejects `Defaults`.
+
+Each score is the JMH mean in microseconds per class. The range spans
+the four fork means. Allocation is the mean of both runs in KiB per class.
+
+| Class | Compiler | Run 1 | Run 2 | Fork range | KiB/class |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Combat | 7061e7f | 27.644 | 26.710 | 26.449–28.428 | 87.6 |
+| Combat | Current | 28.700 | 27.319 | 26.867–30.053 | 87.4 |
+| Edges | 7061e7f | 78.719 | 84.516 | 78.579–88.791 | 219.3 |
+| Edges | Current | 83.117 | 142.511 | 79.799–191.422 | 221.4 |
+| Defaults | Current | 61.402 | 63.090 | 58.677–65.791 | 208.9 |
+
+The two `Combat` means were 3.1% higher on average with overlapping
+fork ranges. One current `Edges` fork kept speeding up from 244.768
+to 156.819 µs during measurement. Its samples are included above.
+For a separate comparison we doubled warmup to 20 seconds per JVM.
+
+```sh
+./gradlew :benchmarks:measureWeave -PweaveTargets=Edges -PweaveWarmup=40
+```
+
+| Edges, longer warmup | Mean µs/class | JMH error | Fork 1 | Fork 2 |
+| --- | ---: | ---: | ---: | ---: |
+| 7061e7f | 81.759 | ±2.312 | 81.707 | 81.810 |
+| Current | 84.240 | ±9.348 | 80.188 | 88.293 |
+
+The longer run averaged 3.0% higher on the current compiler. The two
+current forks fell on opposite sides of the baseline, so these data do
+not establish a repeatable difference. All six existing example classes
+and the agent JAR remained byte-identical across revisions.
+
+On the older compiler a separate JFR profile of `Edges` attributed
+about 27% of 352 in-weaver execution samples to class verification and
+17% to stack frame analysis. Both checks remain enabled. These numbers
+describe warm, repeated transforms of small classes on this machine.
+
+### Time to the first verified result
+
+```sh
+./gradlew :agent:jar :examples:patchEdges :examples:bundleEdges \
+    :examples:patchDefaults :examples:bundleDefaults
+java -Djava.awt.headless=true -cp examples/build/classes/java/main \
+    benchmarks/Startup.java Defaults 40
+java -Djava.awt.headless=true -cp examples/build/classes/java/main \
+    benchmarks/Startup.java Edges 40
+```
+
+[Startup.java](Startup.java) launches a new JVM for each observation.
+The parent times process creation through receipt of a ready line after
+the child has checked the class behavior. The child must exit successfully.
+Compilation of the driver and preparation of the archive are outside the
+timer. An optional third argument supplies a different agent JAR.
+
+The driver shuffles five modes in each round using a fixed seed. Blank
+prints the ready line, original uses unmodified classes, offline loads
+the patched output directly, empty agent adds a no-op premain to offline,
+and JFlux loads the original classes with the prepared archive.
+The last three modes check the same result.
+
+Two runs on the same system used `taskset -c 24,26` before each Java
+command, five warmup rounds, then 40 measured rounds per mode. All
+figures are milliseconds. Differences are computed within each round
+before taking the median or 95th percentile.
+
+| Defaults | Median 1 | Median 2 | p95 1 | p95 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Blank | 26.338 | 24.079 | 31.297 | 26.817 |
+| Original | 25.972 | 24.769 | 32.188 | 27.422 |
+| Offline | 26.047 | 24.689 | 33.744 | 26.826 |
+| Empty agent | 49.331 | 46.238 | 57.160 | 53.930 |
+| JFlux agent | 52.948 | 47.227 | 58.708 | 53.400 |
+| JFlux agent minus offline | 24.260 | 23.325 | 32.572 | 29.398 |
+| Empty agent minus offline | 22.760 | 21.200 | 26.997 | 27.191 |
+| JFlux agent minus empty agent | 2.765 | 1.186 | 9.458 | 9.661 |
+
+For `Edges`, the paired median increment over offline was 22.911 and
+24.310 ms at `7061e7f`, then 24.190 and 22.784 ms on this revision.
+The agent JAR and patched `Edges` class were byte-identical. Most of
+the observed startup increment was also present with an empty agent.
+The difference from that control includes archive handling, class loading
+and class path differences. These small, warm-filesystem examples cannot
+predict cold startup or the cost of loading a larger application.
+
 ## Shared calls, constructors and loop back edges
 
 ```sh
@@ -216,7 +330,8 @@ same check as CI. It ignores constant pool indices and keeps the symbolic
 names printed by `javap`.
 
 ```bash
-./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:patchFlow \
+./gradlew :examples:patch :examples:patchDefaults \
+    :benchmarks:patchTypes :benchmarks:patchFlow \
     :benchmarks:patchHandlers :benchmarks:patchJoins :benchmarks:patchEdges \
     :benchmarks:compileManualJava
 bash scripts/verify-bytecode.sh

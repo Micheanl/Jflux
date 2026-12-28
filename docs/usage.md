@@ -155,9 +155,84 @@ the template constructor for a `match` or `local` edit.
 Leave the implicit `Object()` call in the template. JFlux preserves the
 target's `super(...)` or `this(...)` and its field assignments. You can
 edit delegation arguments, but cannot access the receiver or install a
-handler until delegation completes. Static initializers are unsupported.
+handler until delegation completes.
 See [ConstructorTest](../core/src/test/java/io/jflux/core/ConstructorTest.java)
 and [EdgePatch](../examples/src/main/java/io/jflux/examples/EdgePatch.java).
+
+## Static blocks and fields
+
+The [Defaults example](../examples/src/main/java/io/jflux/examples/DefaultsPatch.java)
+shows how to combine field declarations with a static block in one template.
+
+```java
+@Patch(Defaults.class)
+final class DefaultsPatch {
+    static int limit = match(Math.abs(-7)) + 3;
+    String label = match("  JFlux  ").trim();
+    String title = match(Defaults.readLabel()).trim();
+
+    static {
+        when(limit > 8, limit > 10);
+    }
+}
+```
+
+A field declaration selects the original expression immediately before
+the write to that exact field. Match the owner, name, type and storage
+kind. You can omit `final` in the patch. The target's modifiers stay intact.
+Literals are allowed here because the field identifies the destination.
+A second field with the same expression keeps its original value.
+
+If the template has only a no-argument constructor, JFlux looks for
+instance field edits in **every** constructor that initializes the receiver
+directly. Constructors delegating through `this(...)` inherit the edit.
+This also applies to a field assignment written inside that sole no-argument
+constructor, since the compiled instructions can be identical.
+
+If the template declares parameterized constructors, each constructor's
+edits apply only to the matching target signature. To combine class-wide
+field edits with a single constructor edit, leave the default constructor
+implicit and use a separate `@Rule("<init>")` method. Missing matches,
+ambiguous writes and overlapping edits fail the entire patch.
+
+A matching write can also come from an explicit assignment in an initializer.
+The field's name, descriptor, receiver and expression must match. There is
+no dependence on line numbers or a local variable table. For an explicitly
+initialized null reference, use `match(null)` to match a plain null load.
+
+Java compiles static field initializers and static blocks into one
+`<clinit>` method. A direct static block can use `when`, a value-returning
+call such as `match(text.stripLeading()).trim();`, or an assignment to
+a field declared in the template. For example, the following statements
+select the same field write as the first rule above.
+
+```java
+static int limit;
+static {
+    limit = match(Math.abs(-7)) + 3;
+}
+```
+
+Use a static method without parameters for arithmetic or recovery.
+The following rule recovers a failed `Integer.parseInt("bad")` call.
+
+```java
+@Rule("<clinit>")
+static int read() {
+    try {
+        return match(Integer.parseInt("bad"));
+    } catch (NumberFormatException ignored) {
+        return 42;
+    }
+}
+```
+
+Only the selected computation changes. The template's initializer never
+runs during weaving. An uncaught failure still occurs when the JVM initializes
+the target. A class must already have the required initialization code.
+JFlux rejects `ConstantValue` fields and leaves compiled callers unchanged.
+See [InitializerTest](../core/src/test/java/io/jflux/core/InitializerTest.java)
+for object and array allocation, conflicting rules and failure handling.
 
 ## Adding a handler to a selected expression
 

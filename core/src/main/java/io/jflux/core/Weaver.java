@@ -34,8 +34,10 @@ public final class Weaver {
         }
     }
 
-    private record RuleMethod(MethodModel method, String name, boolean all, boolean incoming) {
-        static RuleMethod read(MethodModel method) {
+    private record RuleMethod(Template template, Options options) {}
+
+    private record Options(String name, boolean all, boolean incoming) {
+        static Options read(MethodModel method) {
             String name = method.methodName().stringValue();
             boolean all = false;
             boolean incoming = false;
@@ -56,7 +58,7 @@ public final class Weaver {
                     }
                 }
             }
-            return new RuleMethod(method, name, all, incoming);
+            return new Options(name, all, incoming);
         }
     }
 
@@ -102,21 +104,35 @@ public final class Weaver {
             }
         }
         var grouped = new HashMap<Signature, List<RuleMethod>>();
+        List<MethodModel> roots = null;
         for (var rule : rules.methods()) {
             boolean constructor = rule.methodName().equalsString("<init>");
             if (constructor && !Constructor.isTemplate(rule)) continue;
-            require(!rule.methodName().equalsString("<clinit>"), "Static initializers in templates are unsupported");
-            var definition = RuleMethod.read(rule);
-            String name = definition.name;
+            var options = Options.read(rule);
+            String name = options.name;
             require(!constructor || name.equals("<init>"), "A constructor template must target a constructor");
-            require(!name.startsWith("<") || name.equals("<init>"), "Cannot patch static initializers");
-            var candidates = methods.getOrDefault(name, List.of()).stream()
-                    .filter(method -> matchesParameters(owner, method, rule)).toList();
-            String signature = name + rule.methodType().stringValue();
-            require(!candidates.isEmpty(), "Missing target for " + signature);
-            require(candidates.size() == 1, "Ambiguous target for " + signature);
-            var key = Signature.of(candidates.getFirst());
-            grouped.computeIfAbsent(key, unused -> new ArrayList<>()).add(definition);
+            require(!name.startsWith("<") || name.equals("<init>") || name.equals("<clinit>"), "Unknown initializer");
+            boolean fieldTemplate = constructor && rule.methodType().equalsString("()V")
+                    && rules.methods().stream().noneMatch(m -> m.methodName().equalsString("<init>")
+                    && !m.methodType().equalsString("()V"));
+            var candidates = methods.getOrDefault(name, List.of());
+            for (var template : Template.read(target, rule)) {
+                var definition = new RuleMethod(template, options);
+                if (fieldTemplate && template.field() != null) {
+                    if (roots == null) roots = candidates.stream().filter(m -> !Constructor.delegates(m)).toList();
+                    require(!roots.isEmpty(), "Missing constructor for " + template.field().name());
+                    for (var root : roots) {
+                        grouped.computeIfAbsent(Signature.of(root), unused -> new ArrayList<>()).add(definition);
+                    }
+                } else {
+                    var matching = candidates.stream().filter(m -> matchesParameters(owner, m, rule)).toList();
+                    String signature = name + rule.methodType().stringValue();
+                    require(!matching.isEmpty(), "Missing target for " + signature);
+                    require(matching.size() == 1, "Ambiguous target for " + signature);
+                    var key = Signature.of(matching.getFirst());
+                    grouped.computeIfAbsent(key, unused -> new ArrayList<>()).add(definition);
+                }
+            }
         }
         var changes = new HashMap<Signature, CodeTransform>();
         for (var method : target.methods()) {
@@ -153,25 +169,27 @@ public final class Weaver {
         }
         var source = new Body(method);
         var edits = new ArrayList<Change>();
-        var constructor = method.methodName().equalsString("<init>") ? new LinkedHashMap<Change, Body>() : null;
+        var constructor = method.methodName().equalsString("<init>") ? new LinkedHashMap<Change, Template>() : null;
+        var patch = rules.getFirst().template.body().method.parent().orElseThrow();
+        var expression = new Expression(parameters, patch.thisClass().asSymbol(), target.majorVersion());
         for (var rule : rules) {
-            var expression = new Expression(parameters, rule.method.parent().orElseThrow().thisClass().asSymbol(),
-                    target.majorVersion());
             int first = edits.size();
-            var template = new Body(rule.method);
-            planRule(source, rule, template, expression, edits);
+            planRule(source, rule, expression, edits);
             if (constructor != null) {
-                for (int i = first; i < edits.size(); i++) constructor.put(edits.get(i), template);
+                for (int i = first; i < edits.size(); i++) constructor.put(edits.get(i), rule.template);
             }
         }
         if (constructor != null) Constructor.check(source, constructor);
         return Change.combine(source, edits);
     }
 
-    private static void planRule(Body source, RuleMethod definition, Body template, Expression expression, List<Change> edits) {
-        int start = Constructor.templateStart(template);
+    private static void planRule(Body source, RuleMethod rule, Expression expression, List<Change> edits) {
+        var definition = rule.options;
+        var template = rule.template.body();
+        int start = rule.template.start();
+        int end = rule.template.end();
         int count = edits.size();
-        for (int i = start; i < template.ops.size(); i++) {
+        for (int i = start; i < end; i++) {
             var op = template.ops.get(i);
             if (Counter.isIndex(op)) continue;
             if (!(op instanceof InvokeInstruction call)
@@ -179,12 +197,13 @@ public final class Weaver {
             String name = call.name().stringValue();
             if (name.equals("when") && call.type().equalsString("(ZZ)V")) {
                 require(!definition.all && !definition.incoming, "all and incoming only apply to match or local");
+                require(rule.template.field() == null, "Expected match in a field initializer");
                 edits.add(Comparison.plan(source, template, start, i, expression));
                 start = i + 1;
             } else if (name.equals("match") || name.equals("local")) {
                 var wrapper = template.handlers.isEmpty() ? null
                         : new HandlerTemplate(template, start, i, template.returnType, expression);
-                edits.addAll(expression.plan(source, template, start, i, name.equals("local"),
+                edits.addAll(expression.plan(source, rule.template, start, i, name.equals("local"),
                         definition.all, definition.incoming, wrapper));
                 return;
             } else {
@@ -192,7 +211,7 @@ public final class Weaver {
             }
         }
         require(template.handlers.isEmpty(), "A guarded template needs a match or local expression");
-        require(edits.size() > count && start + 1 == template.ops.size() && template.ops.get(start).opcode() == Opcode.RETURN,
+        require(edits.size() > count && (start == end || start + 1 == end && template.ops.get(start).opcode() == Opcode.RETURN),
                 "Expected when statements or a final match/local expression");
     }
 

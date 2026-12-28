@@ -177,12 +177,48 @@ final class EdgePatch {
   `when` or [`match(text).trim()`](docs/usage.md#editing-constructors).
   JFlux preserves the target's `super(...)` or `this(...)` call.
   You can edit its arguments. Until that call completes, you cannot access
-  the receiver or install a handler. Static initializers remain unsupported.
+  the receiver or install a handler.
 
 ```sh
 ./gradlew :examples:runEdges
 ./gradlew :examples:runEdgesAgent
 ```
+
+## Static blocks and fields
+
+Write the field with the same name, type and `static` modifier as the target.
+Wrap its full initializer in `match`. Use `when` inside a normal static block.
+
+```java
+@Patch(Defaults.class)
+final class DefaultsPatch {
+    static int limit = match(Math.abs(-7)) + 3;
+    String label = match("  JFlux  ").trim();
+    String title = match(Defaults.readLabel()).trim();
+
+    static {
+        when(limit > 8, limit > 10);
+    }
+}
+```
+
+Two fields in [Defaults](examples/src/main/java/vendor/Defaults.java)
+start with `Math.abs(-7)`. [DefaultsPatch](examples/src/main/java/io/jflux/examples/DefaultsPatch.java)
+changes only `limit` to 10. The new condition sets `capacity` to 10.
+Instance fields keep their original write order, so later initializers
+see the edited values even when construction goes through `this(...)`.
+
+A field-only patch covers every directly initializing constructor. If the
+patch declares parameterized constructors, each matches its own overload.
+Use [`@Rule("<clinit>")`](docs/usage.md#static-blocks-and-fields) for arithmetic
+or recovery in a static block. JFlux rejects fields with `ConstantValue`
+because callers may already have inlined the value.
+
+```sh
+./gradlew :examples:runDefaults :examples:runDefaultsAgent
+```
+
+See the [weaving and startup measurements](benchmarks/README.md#weaving-and-agent-startup).
 
 ## Adding exception handlers
 

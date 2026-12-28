@@ -23,3 +23,4 @@ verify_method_bodies Batch benchmarks/build/patchedFlow
 verify_method_bodies Division benchmarks/build/patchedHandlers
 verify_method_bodies Choice benchmarks/build/patchedJoins
 verify_method_bodies Ticket benchmarks/build/patchedEdges
+verify_method_bodies Defaults examples/build/patchedDefaults

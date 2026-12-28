@@ -20,6 +20,7 @@ val choices = sourceSets.create("choices")
 val joins = sourceSets.create("joins")
 val tickets = sourceSets.create("tickets")
 val edges = sourceSets.create("edges")
+val weave = sourceSets.create("weave")
 val compiler = configurations.create("compiler") { isTransitive = false }
 
 val examples = project(":examples").layout.buildDirectory
@@ -40,8 +41,9 @@ dependencies {
     add(joins.compileOnlyConfigurationName, choices.output)
     add(tickets.compileOnlyConfigurationName, project(":api"))
     add(edges.compileOnlyConfigurationName, tickets.output)
+    add(weave.implementationConfigurationName, project(":core"))
     add(jmh.compileOnlyConfigurationName, original)
-    for (suite in listOf(jmh, typed, flow, handlers, joins, edges)) {
+    for (suite in listOf(jmh, typed, flow, handlers, joins, edges, weave)) {
         add(suite.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
         add(suite.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
     }
@@ -102,8 +104,15 @@ fun measurements(suite: SourceSet, variants: Map<String, FileCollection>, prefix
         mainClass.set("org.openjdk.jmh.Main")
         val flags = "-Djava.awt.headless=true -Xms256m -Xmx256m -Dbench.original=${variant == "original"}"
         args("-jvmArgs", flags, "-t", "1", "-foe", "true", "-prof", "gc", "-rf", "json", "-rff", report)
+        if (suite == weave) {
+            description = "Measure in-memory class weaving and verification with JMH."
+            providers.gradleProperty("weaveTargets").orNull?.let { args("-p", "target=$it") }
+        }
         if (quick) {
             args("-f", "1", "-wi", "1", "-i", "1", "-w", "100ms", "-r", "100ms")
+        } else if (suite == weave) {
+            val warmup = providers.gradleProperty("weaveWarmup").getOrElse("20")
+            args("-f", "2", "-wi", warmup, "-i", "5", "-w", "500ms", "-r", "500ms")
         } else {
             val duration = when (suite) {
                 handlers, joins, edges -> "200ms"
@@ -117,6 +126,8 @@ fun measurements(suite: SourceSet, variants: Map<String, FileCollection>, prefix
         }
     }
 }
+
+measurements(weave, mapOf("weave" to original))
 
 val runs = measurements(jmh, mapOf(
     "original" to original,

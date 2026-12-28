@@ -7,8 +7,10 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 cli=("$JAVA_HOME/bin/java" -Djava.awt.headless=true -Xverify:all -jar cli/build/libs/cli.jar)
 rules=examples/build/classes/java/main/io/jflux/examples
+checks=examples/src/compatibility/java/io/jflux/examples
 [[ -s "$rules/JoinPatch.class" && -s "$rules/Bonus.class" && -s "$rules/Typed.class" && -s "$rules/FlowPatch.class" &&
-    -s "$rules/HandlerPatch.class" && -s "$rules/EdgePatch.class" && -s cli/build/libs/cli.jar ]] || {
+    -s "$rules/HandlerPatch.class" && -s "$rules/EdgePatch.class" && -s "$rules/DefaultsPatch.class" &&
+    -s cli/build/libs/cli.jar ]] || {
         echo 'Run ./gradlew build first' >&2
         exit 1
     }
@@ -42,8 +44,8 @@ for version in "$@"; do
         dir=$(mktemp -d "$temp/$version.XXXXXX")
         mkdir -p "$dir/patched/vendor" "$dir/check"
         "$JAVA_HOME/bin/javac" -J-Djava.awt.headless=true -proc:none --release "$version" "$debug" \
-            -d "$dir/original" examples/src/main/java/vendor/{Combat,Types,Flow,Handlers,Joins,Edges}.java \
-            examples/src/compatibility/java/io/jflux/examples/{Check,TypeCheck,FlowCheck,HandlerCheck,JoinCheck,EdgeCheck}.java
+            -d "$dir/original" examples/src/main/java/vendor/{Combat,Types,Flow,Handlers,Joins,Edges,Defaults}.java \
+            "$checks"/{Check,TypeCheck,FlowCheck,HandlerCheck,JoinCheck,EdgeCheck,DefaultsCheck}.java
         mv "$dir/original/io" "$dir/check/"
         cp "$dir/original/vendor/EdgeBase.class" "$dir/patched/vendor/"
         patch_class "$dir" Combat Bonus
@@ -52,6 +54,7 @@ for version in "$@"; do
         patch_class "$dir" Handlers HandlerPatch
         patch_class "$dir" Joins JoinPatch
         patch_class "$dir" Edges EdgePatch
+        patch_class "$dir" Defaults DefaultsPatch
         echo "Java $version $debug"
         for mode in original patched; do
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.Check "$mode"
@@ -60,6 +63,7 @@ for version in "$@"; do
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.HandlerCheck "$mode"
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.JoinCheck "$mode"
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.EdgeCheck "$mode"
+            "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.DefaultsCheck "$mode"
         done
     done
 done

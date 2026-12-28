@@ -57,7 +57,7 @@ record Fragment(Body body, int start, List<Instruction> ops) {
         return true;
     }
 
-    ClassDesc evaluate(Expression expression, ClassDesc input, ClassDesc expected) {
+    ClassDesc evaluate(Expression expression, ClassDesc input, ClassDesc expected, boolean declared) {
         var pending = new HashMap<Integer, List<ClassDesc>>();
         List<ClassDesc> stack = new ArrayList<>();
         if (input != null) stack.add(input);
@@ -91,7 +91,7 @@ record Fragment(Body body, int start, List<Instruction> ops) {
         var result = stack.getFirst();
         if (result == null) return CD_Object;
         if (result.equals(CD_int) && TypeKind.from(expected).asLoadable() == TypeKind.INT
-                && (input == null || expected.equals(body.returnType))) return expected;
+                && declared) return expected;
         return result;
     }
 

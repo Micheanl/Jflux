@@ -1,10 +1,12 @@
 package io.jflux.core;
 
+import java.lang.classfile.Instruction;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.attribute.StackMapFrameInfo.ObjectVerificationTypeInfo;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.LoadInstruction;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 
@@ -20,6 +22,24 @@ final class Constructor {
                 .anyMatch(op -> op instanceof InvokeInstruction call && call.owner().matches(Weaver.MARKERS));
     }
 
+    static boolean delegates(MethodModel method) {
+        var owner = method.parent().orElseThrow().thisClass();
+        var calls = new HashMap<Integer, Integer>();
+        int index = 0;
+        for (var element : method.code().orElseThrow()) {
+            if (element instanceof InvokeInstruction call && call.name().equalsString("<init>")
+                    && call.owner().equals(owner)) calls.put(index, call.typeSymbol().parameterCount());
+            if (element instanceof Instruction) index++;
+        }
+        if (calls.isEmpty()) return false;
+        var frames = StackProbe.frames(method, calls.keySet());
+        for (var call : calls.entrySet()) {
+            var stack = frames.get(call.getKey()).stack();
+            if (stack.get(stack.size() - call.getValue() - 1) == UNINITIALIZED_THIS) return true;
+        }
+        return false;
+    }
+
     static int templateStart(Body template) {
         if (!template.method.methodName().equalsString("<init>")) return 0;
         var ops = template.ops;
@@ -30,10 +50,11 @@ final class Constructor {
         return 2;
     }
 
-    static void check(Body source, Map<Change, Body> templates) {
+    static void check(Body source, Map<Change, Template> templates) {
         var starts = new HashSet<Integer>();
         for (var edit : templates.keySet()) {
             starts.add(edit.start());
+            if (templates.get(edit).field() != null) continue;
             for (int i = edit.start(); i < edit.end(); i++) {
                 require(!(source.ops.get(i) instanceof InvokeInstruction call && call.name().equalsString("<init>")),
                         "Cannot replace a constructor invocation");
@@ -48,7 +69,8 @@ final class Constructor {
             var receiver = locals.getFirst();
             if (receiver == UNINITIALIZED_THIS) {
                 require(!edit.guarded(), "Cannot install a handler before super() or this()");
-                require(template.ops.stream().skip(templateStart(template))
+                require(template.field() == null, "Cannot initialize a field before super() or this()");
+                require(template.body().ops.subList(template.start(), template.end()).stream()
                         .noneMatch(op -> op instanceof LoadInstruction load && load.slot() == 0),
                         "Cannot use this before super() or this()");
             } else {

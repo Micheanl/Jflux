@@ -11,6 +11,10 @@ import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.LoadInstruction;
+import java.lang.classfile.instruction.NewMultiArrayInstruction;
+import java.lang.classfile.instruction.NewObjectInstruction;
+import java.lang.classfile.instruction.NewPrimitiveArrayInstruction;
+import java.lang.classfile.instruction.NewReferenceArrayInstruction;
 import java.lang.classfile.instruction.OperatorInstruction;
 import java.lang.classfile.instruction.ReturnInstruction;
 import java.lang.classfile.instruction.StoreInstruction;
@@ -25,19 +29,27 @@ import static io.jflux.core.Weaver.require;
 import static java.lang.constant.ConstantDescs.*;
 
 record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, int majorVersion) {
-    List<Change> plan(Body source, Body rule, int offset, int marker, boolean local,
+    List<Change> plan(Body source, Template statement, int offset, int marker, boolean local,
                       boolean all, boolean incoming, HandlerTemplate wrapper) {
-        var template = rule.ops.subList(offset, rule.ops.size());
-        marker -= offset;
-        var signature = ((InvokeInstruction) template.get(marker)).typeSymbol();
-        var pattern = template.subList(0, marker);
-        require(pattern.stream().anyMatch(op -> op instanceof LoadInstruction || op instanceof InvokeInstruction
+        var rule = statement.body();
+        var field = statement.field();
+        require(field == null || !local, "Use match in a field initializer");
+        var signature = ((InvokeInstruction) rule.ops.get(marker)).typeSymbol();
+        var pattern = rule.ops.subList(offset, marker);
+        require(field != null || pattern.stream().anyMatch(op -> op instanceof LoadInstruction || op instanceof InvokeInstruction
                 || op instanceof FieldInstruction), "Expected a typed parameter, field or call");
         var selection = new Fragment(rule, offset, pattern);
         var loop = selection.loop(signature.returnType());
-        ClassDesc value = loop == null ? selection.evaluate(this, null, signature.returnType()) : loop.result();
+        ClassDesc value;
+        if (loop != null) value = loop.result();
+        else if (field != null && pattern.stream().anyMatch(op -> op instanceof NewObjectInstruction
+                || op instanceof NewPrimitiveArrayInstruction || op instanceof NewReferenceArrayInstruction
+                || op instanceof NewMultiArrayInstruction)) value = statement.allocationType(marker);
+        else value = selection.evaluate(this, null, signature.returnType(), true);
         require(signature.parameterCount() == 1 && signature.parameterType(0).equals(signature.returnType())
                 && signature.returnType().equals(value.isPrimitive() ? value : CD_Object), "Marker type mismatch");
+        require(field == null || field.typeSymbol().equals(value)
+                || !field.typeSymbol().isPrimitive() && !value.isPrimitive(), "Field initializer type mismatch");
         Fragment tail;
         if (wrapper == null) {
             var context = this;
@@ -46,7 +58,7 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
                 slots.putAll(loop.locals());
                 context = new Expression(slots, templateClass, majorVersion);
             }
-            tail = context.tail(rule, template, marker, value);
+            tail = context.tail(statement, marker, value);
         } else {
             require(wrapper.result().equals(value), "Guarded rule must return the selected expression type");
             tail = null;
@@ -57,8 +69,8 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
             if (local && !(source.ops.get(i) instanceof StoreInstruction store && store.typeKind() == kind(value))) continue;
             var counter = new Counter();
             int start = i - pattern.size();
-            if (!selection.matches(source, start, counter)) continue;
-            boolean shared = !source.singleEntry(start, local ? i + 1 : i);
+            if (!statement.matches(source, start, i, selection, counter)) continue;
+            boolean shared = field == null && !source.singleEntry(start, local ? i + 1 : i);
             if (shared) {
                 require(incoming, "External branch enters a matched expression; use @Rule(incoming = true) to include it");
                 for (int pos = start + 1; pos < (local ? i + 1 : i); pos++) {
@@ -83,20 +95,21 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
                 sites.add(Change.append(source, start, i, out -> tail.emit(out, counter)));
             }
         }
-        require(sites.size() == 1 || (all && !sites.isEmpty()), "Expected 1 site, found " + sites.size());
+        require(sites.size() == 1 || (all && !sites.isEmpty()), "Expected 1 site, found " + sites.size()
+                + (field == null ? "" : " for field " + field.name()));
         return sites;
     }
 
-    private Fragment tail(Body rule, List<Instruction> template, int marker, ClassDesc value) {
-        int end = template.size() - 1;
-        if (rule.method.methodName().equalsString("<init>") && template.getLast().opcode() == Opcode.RETURN) {
+    private Fragment tail(Template statement, int marker, ClassDesc value) {
+        var rule = statement.body();
+        int end = statement.end() - 1;
+        var last = rule.ops.get(end);
+        if (statement.field() == null) {
             var discard = kind(value).slotSize() == 2 ? Opcode.POP2 : Opcode.POP;
-            require(end > marker + 1 && template.get(--end).opcode() == discard, "Expected a value expression");
-        } else {
-            require(template.getLast() instanceof ReturnInstruction ret && ret.typeKind() == kind(value),
+            require(last.opcode() == discard || last instanceof ReturnInstruction ret && ret.typeKind() == kind(value),
                     "The edit must preserve the expression type");
         }
-        var tail = template.subList(marker + 1, end);
+        var tail = rule.ops.subList(marker + 1, end);
         if (!tail.isEmpty() && tail.getFirst() instanceof TypeCheckInstruction cast
                 && cast.opcode() == Opcode.CHECKCAST && cast.type().matches(value)) {
             tail = tail.subList(1, tail.size());
@@ -105,9 +118,10 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         if (value.equals(CD_boolean) && negation(tail)) {
             tail = List.of(ConstantInstruction.ofIntrinsic(Opcode.ICONST_1), OperatorInstruction.of(Opcode.IXOR));
         }
-        var replacement = new Fragment(rule, rule.ops.size() - template.size() + end - tail.size(), tail);
-        var result = replacement.evaluate(this, value, value);
-        require(value.equals(result), "Cannot change " + value.displayName() + " to " + result.displayName());
+        var replacement = new Fragment(rule, end - tail.size(), tail);
+        var expected = statement.field() == null ? value : statement.field().typeSymbol();
+        var result = replacement.evaluate(this, value, expected, statement.field() != null || rule.returnType.equals(expected));
+        require(expected.equals(result), "Cannot change " + expected.displayName() + " to " + result.displayName());
         return replacement;
     }
 
@@ -139,6 +153,17 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
                         || inc.constant() != other.constant()) return false;
             } else if (a.opcode() != b.opcode()) {
                 return false;
+            } else if (a instanceof NewObjectInstruction obj) {
+                if (!obj.className().equals(((NewObjectInstruction) b).className())) return false;
+            } else if (a instanceof NewPrimitiveArrayInstruction array) {
+                if (array.typeKind() != ((NewPrimitiveArrayInstruction) b).typeKind()) return false;
+            } else if (a instanceof NewReferenceArrayInstruction array) {
+                if (!array.componentType().equals(((NewReferenceArrayInstruction) b).componentType())) return false;
+            } else if (a instanceof NewMultiArrayInstruction array) {
+                var other = (NewMultiArrayInstruction) b;
+                if (array.dimensions() != other.dimensions() || !array.arrayType().equals(other.arrayType())) return false;
+            } else if (a instanceof InvokeDynamicInstruction call) {
+                if (!call.invokedynamic().equals(((InvokeDynamicInstruction) b).invokedynamic())) return false;
             } else if (a instanceof InvokeInstruction call) {
                 if (!call.method().equals(((InvokeInstruction) b).method())) return false;
             } else if (a instanceof FieldInstruction field) {
