@@ -6,12 +6,18 @@ unset DISPLAY WAYLAND_DISPLAY JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS C
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 cli=("$JAVA_HOME/bin/java" -Djava.awt.headless=true -Xverify:all -jar cli/build/libs/cli.jar)
-rule=examples/build/classes/java/main/io/jflux/examples/Bonus.class
-class=vendor/Combat.class
-[[ -s "$rule" && -s cli/build/libs/cli.jar ]] || {
+rules=examples/build/classes/java/main/io/jflux/examples
+[[ -s "$rules/Bonus.class" && -s "$rules/Typed.class" && -s cli/build/libs/cli.jar ]] || {
     echo 'Run ./gradlew build first' >&2
     exit 1
 }
+
+patch_class() {
+    local dir=$1 class="vendor/$2.class" rule="$rules/$3.class" hash
+    hash=$("${cli[@]}" hash "$dir/original/$class")
+    "${cli[@]}" apply "$dir/original/$class" "$rule" "$dir/patched/$class" --expect "$hash"
+}
+
 if (($# == 0)); then
     set -- 25
 fi
@@ -35,14 +41,15 @@ for version in "$@"; do
         dir=$(mktemp -d "$temp/$version.XXXXXX")
         mkdir -p "$dir/patched/vendor" "$dir/check"
         "$JAVA_HOME/bin/javac" -J-Djava.awt.headless=true -proc:none --release "$version" "$debug" \
-            -d "$dir/original" examples/src/main/java/vendor/Combat.java \
-            examples/src/compatibility/java/io/jflux/examples/Check.java
+            -d "$dir/original" examples/src/main/java/vendor/{Combat,Types}.java \
+            examples/src/compatibility/java/io/jflux/examples/{Check,TypeCheck}.java
         mv "$dir/original/io" "$dir/check/"
-        hash=$("${cli[@]}" hash "$dir/original/$class")
-        "${cli[@]}" apply "$dir/original/$class" "$rule" "$dir/patched/$class" --expect "$hash"
+        patch_class "$dir" Combat Bonus
+        patch_class "$dir" Types Typed
         echo "Java $version $debug"
         for mode in original patched; do
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.Check "$mode"
+            "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.TypeCheck "$mode"
         done
     done
 done

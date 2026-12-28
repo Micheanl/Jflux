@@ -33,6 +33,29 @@ the package path intact. For a different target, compile the template against
 `api/build/libs/api.jar` and the target library, then provide both class files
 to the CLI. The compiler operates on individual class files.
 
+## Choosing a type and an overload
+
+Match the target parameter list in declaration order. Parameter names and
+local variable names do not participate in matching. A static template
+may put the target instance first. If a real static overload accepts the
+same arguments including that instance, JFlux rejects the ambiguity.
+
+Write the marker first in the edited expression. You can use other
+parameters after it, as in `match(units * price) + adjustment`.
+Edits must leave a value of the original type. Java promotes small integers
+during arithmetic, so write `(byte) (match(x) + 1)` for a byte result.
+Use `!match(flag)` to invert a boolean value. Use `when(flag, !flag)`
+to reverse a branch. Reference comparisons use identity, including null
+checks. Generic types follow the erased JVM descriptors.
+
+Keep calls and fields used in the replacement accessible from the target
+class. A successful bytecode verification cannot guarantee that a library
+or JDK method exists on another JVM. Compile the template against the
+minimum runtime API, e.g. with `javac --release 8` for Java 8.
+On Java 8 use `String.concat` with non-null strings. JFlux rejects
+`invokedynamic` string concatenation when targeting pre-Java 9 class files.
+Templates cannot introduce dependencies on their own helper classes.
+
 ## Apply a prepared archive at JVM startup
 
 ```bash

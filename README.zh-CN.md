@@ -48,13 +48,43 @@ attack(10) = 27, defend(10) = 23102, reward(12) = 11
 对照[原始类](examples/src/main/java/vendor/Combat.java)和
 [补丁模板](examples/src/main/java/io/jflux/examples/Bonus.java)即可看到修改范围。
 
+## 多参数和对象
+
+三种标记沿用原来的写法。支持全部八种基本类型、对象和数组。
+参数类型和顺序与目标重载保持一致。表达式模板返回被修改的值的类型，
+它可以和目标方法的返回类型不同。条件模板返回 `void`。
+
+```java
+@Patch(Types.class)
+final class Typed {
+    static double total(Types self, long count, double price,
+                        double rate, int fee) {
+        return match(self.subtotal(count, price)) * rate;
+    }
+
+    static String label(String text, String suffix) {
+        return local(text.trim()).concat(suffix);
+    }
+
+    static void accepts(int score, int minimum) {
+        when(score >= minimum, score > minimum);
+    }
+}
+```
+
+第一条规则只调整小计，原方法最后加上的手续费不参与折算。
+查看[目标类](examples/src/main/java/vendor/Types.java)和
+[完整模板](examples/src/main/java/io/jflux/examples/Typed.java)。
+运行 `./gradlew :examples:runTypes` 或 `./gradlew :examples:runTypesAgent`，
+两者都应输出 `total = 8.0, label = JFlux!, adjusted = 20`。
+
 ## 写补丁
 
 | 写法 | 作用 |
 | --- | --- |
 | `match(expr)` | 修改当前方法里一次表达式求值的结果 |
-| `local(expr)` | 根据赋值表达式定位整型局部变量，无需写变量名或槽位 |
-| `when(old, replacement)` | 替换一次整数比较的运算符或阈值 |
+| `local(expr)` | 根据赋值表达式定位局部变量，无需写变量名或槽位 |
+| `when(old, replacement)` | 替换一次数值比较、引用或布尔判断 |
 
 模板方法与目标方法同名。要访问实例时，在静态模板中把目标实例放在第一位。
 只使用实例方法参数时可以直接写实例模板。静态目标使用不带实例参数的静态模板。
@@ -71,9 +101,10 @@ attack(10) = 27, defend(10) = 23102, reward(12) = 11
 
 ## 目前的边界
 
-这是实验性编译器。目标方法限定为单个 `int` 参数并返回 `int`，每个方法一条规则。
-表达式改写限于直线代码和整数加减乘。条件规则支持一次简单整数比较。
+这是实验性编译器。每个重载限一条规则。表达式改写要求直线代码，并保留原表达式类型。
+条件支持一次数值比较、引用相等判断、空值检查或布尔参数判断。
 暂不支持循环、异常处理器、switch 和复合布尔逻辑。
 
 编译器和 Agent 使用 JDK 25。持续集成在 Java 8、17、21、25 上运行离线改写后的示例，
-同时覆盖保留和移除调试信息的类。实际库仍需独立验证。
+同时覆盖保留和移除调试信息的类。请确认新增调用在目标 JVM 上可用。
+兼容 Java 8 时建议用 `javac --release 8` 编译模板，拼接字符串可用 `concat`。

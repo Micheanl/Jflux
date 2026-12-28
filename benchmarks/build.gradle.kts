@@ -1,3 +1,7 @@
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+
 plugins {
     java
 }
@@ -6,6 +10,9 @@ val jmh = sourceSets.create("jmh")
 val manual = sourceSets.create("manual")
 val edits = sourceSets.create("edits")
 val mixin = sourceSets.create("mixin")
+val quotes = sourceSets.create("quotes")
+val typed = sourceSets.create("typed")
+val compiler = configurations.create("compiler") { isTransitive = false }
 
 val examples = project(":examples").layout.buildDirectory
 val original = files(examples.dir("classes/java/main")).builtBy(":examples:compileJava")
@@ -14,9 +21,14 @@ val transformed = layout.buildDirectory.dir("transformed")
 val sponge = "org.spongepowered:mixin:0.8.7"
 
 dependencies {
+    compiler(project(":cli"))
+    add(quotes.compileOnlyConfigurationName, project(":api"))
+    add(typed.compileOnlyConfigurationName, quotes.output)
     add(jmh.compileOnlyConfigurationName, original)
-    add(jmh.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
-    add(jmh.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
+    for (suite in listOf(jmh, typed)) {
+        add(suite.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
+        add(suite.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
+    }
 
     add(edits.compileOnlyConfigurationName, original)
     add(edits.compileOnlyConfigurationName, sponge)
@@ -42,26 +54,41 @@ val applyMixin = tasks.register<JavaExec>("applyMixin") {
     args(input.get().asFile, output.get().asFile)
 }
 
-val variants = mapOf(
-    "original" to original,
-    "manual" to manual.output,
-    "jflux" to patched,
-    "mixin" to files(transformed).builtBy(applyMixin)
-)
+val patchedTypes = layout.buildDirectory.dir("patchedTypes")
+val patchTypes = tasks.register<JavaExec>("patchTypes") {
+    val classes = layout.buildDirectory.dir("classes/java/quotes").get().asFile
+    val input = classes.resolve("vendor/Quote.class")
+    val template = classes.resolve("io/jflux/benchmarks/Pricing.class")
+    val output = patchedTypes.get().file("vendor/Quote.class").asFile
+    dependsOn(quotes.classesTaskName)
+    classpath = compiler
+    mainClass.set("io.jflux.cli.Main")
+    inputs.files(input, template)
+    outputs.file(output)
+    doFirst {
+        val hash = MessageDigest.getInstance("SHA-256").digest(input.readBytes())
+        output.parentFile.mkdirs()
+        Files.deleteIfExists(output.toPath())
+        args("apply", input, template, output, "--expect", HexFormat.of().formatHex(hash))
+    }
+}
 
 val quick = providers.gradleProperty("quick").map { it.toBooleanStrict() }.getOrElse(false)
-val runs = variants.map { (variant, roots) ->
-    tasks.register<JavaExec>("measure${variant.replaceFirstChar { it.uppercase() }}") {
+fun measurements(suite: SourceSet, variants: Map<String, FileCollection>) = variants.map { (variant, roots) ->
+    val prefix = if (suite == typed) "Types" else ""
+    val directory = if (suite == typed) "types/" else ""
+    tasks.register<JavaExec>("measure$prefix${variant.replaceFirstChar { it.uppercase() }}") {
         group = "benchmark"
-        val report = layout.buildDirectory.file("reports/jmh/$variant.json").get().asFile
-        classpath = jmh.runtimeClasspath + roots
+        val report = layout.buildDirectory.file("reports/jmh/$directory$variant.json").get().asFile
+        classpath = suite.runtimeClasspath + roots
         mainClass.set("org.openjdk.jmh.Main")
         val flags = "-Djava.awt.headless=true -Xms256m -Xmx256m -Dbench.original=${variant == "original"}"
         args("-jvmArgs", flags, "-t", "1", "-foe", "true", "-prof", "gc", "-rf", "json", "-rff", report)
         if (quick) {
             args("-f", "1", "-wi", "1", "-i", "1", "-w", "100ms", "-r", "100ms")
         } else {
-            args("-f", "3", "-wi", "4", "-i", "5", "-w", "300ms", "-r", "300ms")
+            val duration = if (suite == typed) "250ms" else "300ms"
+            args("-f", "3", "-wi", "4", "-i", "5", "-w", duration, "-r", duration)
         }
         doFirst {
             report.parentFile.mkdirs()
@@ -69,10 +96,29 @@ val runs = variants.map { (variant, roots) ->
     }
 }
 
+val runs = measurements(jmh, mapOf(
+    "original" to original,
+    "manual" to manual.output,
+    "jflux" to patched,
+    "mixin" to files(transformed).builtBy(applyMixin)
+))
+
+val typeRuns = measurements(typed, mapOf(
+    "original" to quotes.output,
+    "manual" to manual.output,
+    "jflux" to files(patchedTypes).builtBy(patchTypes)
+))
+
 tasks.register("compare") {
     group = "benchmark"
     description = "Compare original, hand-edited, JFlux and SpongePowered Mixin bytecode with JMH."
     dependsOn(runs)
+}
+
+tasks.register("compareTypes") {
+    group = "benchmark"
+    description = "Compare numeric and String edits with original and hand-edited code."
+    dependsOn(typeRuns)
 }
 
 tasks.jar {

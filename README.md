@@ -47,6 +47,10 @@ Both examples print `attack(10) = 27, defend(10) = 23102, reward(12) = 11`.
 One runs a rewritten class. The other supplies the original class and a patch
 archive to a startup agent. The build runs both as integration checks.
 
+For a mixed-parameter example, run `./gradlew :examples:runTypes` or
+`./gradlew :examples:runTypesAgent`. Both print
+`total = 8.0, label = JFlux!, adjusted = 20`.
+
 [Original class](examples/src/main/java/vendor/Combat.java) ·
 [Patch template](examples/src/main/java/io/jflux/examples/Bonus.java) ·
 [CLI and agent guide](docs/usage.md)
@@ -56,13 +60,42 @@ archive to a startup agent. The build runs both as integration checks.
 | Marker | What it selects |
 | --- | --- |
 | `match(expr)` | One occurrence of the compiled expression in the named method |
-| `local(expr)` | One initializer immediately before an integer local store |
-| `when(old, replacement)` | One forward comparison of the integer argument against a constant |
+| `local(expr)` | One expression immediately before a local variable store |
+| `when(old, replacement)` | One forward comparison or boolean test |
 
 A template method uses the target method's name. Pass the receiver first in
 a static template to reference the current instance. Use an instance template
 when only the argument is needed. For static targets, use a static template
 without a receiver. Missing or ambiguous matches stop the transformation.
+
+## Multiple parameters and objects
+
+The same markers work with all eight Java primitives, references and arrays.
+Keep the parameter types and order of the original overload. The patch returns
+the type of the edited value, even when the enclosing method returns a
+different type. The `when` template returns `void`.
+
+```java
+@Patch(Types.class)
+final class Typed {
+    static double total(Types self, long count, double price,
+                        double rate, int fee) {
+        return match(self.subtotal(count, price)) * rate;
+    }
+
+    static String label(String text, String suffix) {
+        return local(text.trim()).concat(suffix);
+    }
+
+    static void accepts(int score, int minimum) {
+        when(score >= minimum, score > minimum);
+    }
+}
+```
+
+The original adds the fee after calling `subtotal`. Only the subtotal is
+scaled. See the [target](examples/src/main/java/vendor/Types.java) and the
+[complete template](examples/src/main/java/io/jflux/examples/Typed.java).
 
 ## Project layout
 
@@ -77,14 +110,14 @@ without a receiver. Missing or ambiguous matches stop the transformation.
 
 ## Current scope
 
-This is an experimental compiler. Targets take one `int` and return `int`.
-Each method accepts one rule. Expression edits support straight-line code,
-integer constants, addition, subtraction and multiplication. A condition can
-change the operator or threshold of a single integer comparison. Loops,
-exception handlers, switches and compound conditions are outside this subset.
+This is an experimental compiler. Each overload accepts one rule. Expression
+edits require straight-line code and preserve the selected value's type.
+Conditions support a single numeric comparison, reference identity, a null
+check or a boolean parameter. Loops, exception handlers, switches and compound
+conditions are outside this subset.
 
 The compiler and agent run on JDK 25. CI exercises offline output on Java 8,
-17, 21 and 25 with and without debug metadata. These checks cover the sample
-class. Test your actual library before distributing any changes.
+17, 21 and 25 with and without debug metadata. Test your actual library and
+check that any added calls are available on your minimum Java version.
 
 [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

@@ -33,7 +33,9 @@ jobs:
       - name: Verify wrapper
         run: |
           echo '621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c
-      - name: Build, test and run both examples
-        run: ./gradlew --no-daemon clean build
+      - name: Build and test offline and agent examples
+        run: ./gradlew --no-daemon clean build :benchmarks:patchTypes :benchmarks:compileManualJava
+      - name: Compare generated instructions with hand-edited Java
+        run: bash scripts/verify-bytecode.sh
       - name: Check transformed classes on four JVMs
         run: bash scripts/compatibility.sh 8 17 21 25

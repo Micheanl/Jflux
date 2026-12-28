@@ -12,6 +12,7 @@ import java.lang.classfile.Label;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.Opcode;
+import java.lang.classfile.TypeKind;
 import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
@@ -19,6 +20,8 @@ import java.lang.classfile.instruction.LabelTarget;
 import java.lang.classfile.instruction.LookupSwitchInstruction;
 import java.lang.classfile.instruction.StoreInstruction;
 import java.lang.classfile.instruction.TableSwitchInstruction;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,10 +30,15 @@ import java.util.List;
 import java.util.Map;
 
 public final class Weaver {
-    static final String INT_METHOD = "(I)I";
-    private static final String MARKER_OWNER = Edit.class.getName().replace('.', '/');
+    static final ClassDesc MARKERS = Edit.class.describeConstable().orElseThrow();
 
     private Weaver() {}
+
+    private record Signature(String name, MethodTypeDesc type) {
+        static Signature of(MethodModel method) {
+            return new Signature(method.methodName().stringValue(), method.methodTypeSymbol());
+        }
+    }
 
     public static byte[] apply(byte[] original, byte[] patch) {
         var file = ClassFile.of();
@@ -38,8 +46,8 @@ public final class Weaver {
         var rules = file.parse(patch);
         var changes = plan(target, rules);
         byte[] output = file.transformClass(target, (builder, element) -> {
-            if (element instanceof MethodModel method && method.methodType().equalsString(INT_METHOD)) {
-                var change = changes.get(method.methodName().stringValue());
+            if (element instanceof MethodModel method) {
+                var change = changes.get(Signature.of(method));
                 if (change != null) {
                     builder.transformMethod(method, MethodTransform.transformingCode(change.transform()));
                     return;
@@ -56,7 +64,7 @@ public final class Weaver {
         return output;
     }
 
-    private static Map<String, Change> plan(ClassModel target, ClassModel rules) {
+    private static Map<Signature, Change> plan(ClassModel target, ClassModel rules) {
         var owner = target.thisClass().asSymbol();
         boolean matches = rules.findAttribute(Attributes.runtimeInvisibleAnnotations()).stream()
                 .flatMap(attribute -> attribute.annotations().stream())
@@ -67,58 +75,71 @@ public final class Weaver {
                         && value.classSymbol().equals(owner));
         require(matches, "Expected @Patch targeting " + target.thisClass().asInternalName());
 
-        var methods = new HashMap<String, MethodModel>();
+        var methods = new HashMap<String, List<MethodModel>>();
         for (var method : target.methods()) {
-            if (method.methodType().equalsString(INT_METHOD)) {
-                methods.put(method.methodName().stringValue(), method);
+            if (!method.flags().has(AccessFlag.BRIDGE)) {
+                methods.computeIfAbsent(method.methodName().stringValue(), unused -> new ArrayList<>()).add(method);
             }
         }
-        var changes = new HashMap<String, Change>();
+        var changes = new HashMap<Signature, Change>();
         for (var rule : rules.methods()) {
             String name = rule.methodName().stringValue();
             if (name.equals("<init>")) continue;
-            var method = methods.get(name);
-            require(method != null, "Missing target method " + name + INT_METHOD);
-            require(!changes.containsKey(name), "Conflicting rules for " + name);
+            require(!name.equals("<clinit>"), "Static initializers in templates are unsupported");
+            var candidates = methods.getOrDefault(name, List.of()).stream()
+                    .filter(method -> matchesParameters(owner, method, rule)).toList();
+            String signature = name + rule.methodType().stringValue();
+            require(!candidates.isEmpty(), "Missing target for " + signature);
+            require(candidates.size() == 1, "Ambiguous target for " + signature);
+            var method = candidates.getFirst();
+            var key = Signature.of(method);
+            require(!changes.containsKey(key), "Conflicting rules for " + signature);
             try {
-                changes.put(name, change(method, rule, owner.descriptorString()));
+                changes.put(key, change(target, method, rule));
             } catch (IllegalArgumentException ex) {
-                throw new IllegalArgumentException(name + INT_METHOD + ": " + ex.getMessage(), ex);
+                throw new IllegalArgumentException(name + key.type.descriptorString() + ": " + ex.getMessage(), ex);
             }
         }
         require(!changes.isEmpty(), "Empty patch");
         return changes;
     }
 
-    private static Change change(MethodModel target, MethodModel rule, String owner) {
-        String descriptor = rule.methodType().stringValue();
-        boolean explicit = descriptor.startsWith("(" + owner + "I)");
-        boolean staticRule = rule.flags().has(AccessFlag.STATIC);
-        boolean staticTarget = target.flags().has(AccessFlag.STATIC);
-        String parameters = explicit ? "(" + owner + "I)" : "(I)";
-        require(descriptor.equals(parameters + "I") || descriptor.equals(parameters + "V"),
-                "Unsupported template signature " + descriptor);
-        require(!explicit || staticRule, "An explicit receiver requires a static template");
-        require(staticTarget == (staticRule && !explicit), "Wrong receiver");
+    private static boolean matchesParameters(ClassDesc owner, MethodModel method, MethodModel rule) {
+        var expected = method.methodTypeSymbol();
+        if (method.flags().has(AccessFlag.STATIC)) {
+            if (!rule.flags().has(AccessFlag.STATIC)) return false;
+        } else if (rule.flags().has(AccessFlag.STATIC)) {
+            expected = expected.insertParameterTypes(0, owner);
+        }
+        return expected.parameterList().equals(rule.methodTypeSymbol().parameterList());
+    }
 
-        int argument = staticTarget ? 0 : 1;
-        var source = instructions(target, argument);
-        var template = instructions(rule, argument);
+    private static Change change(ClassModel target, MethodModel method, MethodModel rule) {
+        var parameters = new HashMap<Integer, ClassDesc>();
+        int next = 0;
+        if (!method.flags().has(AccessFlag.STATIC)) parameters.put(next++, target.thisClass().asSymbol());
+        for (var type : method.methodTypeSymbol().parameterList()) {
+            parameters.put(next, type);
+            next += TypeKind.from(type).slotSize();
+        }
+        var source = instructions(method, next);
+        var template = instructions(rule, next);
         for (int i = 0; i < template.size(); i++) {
-            if (template.get(i) instanceof InvokeInstruction call && call.opcode() == Opcode.INVOKESTATIC
-                    && call.owner().asInternalName().equals(MARKER_OWNER)) {
-                return switch (call.name().stringValue() + call.type().stringValue()) {
-                    case "when(ZZ)V" -> Comparison.plan(source, template, i, argument);
-                    case "match(I)I" -> Expression.plan(source, template, i, argument, false);
-                    case "local(I)I" -> Expression.plan(source, template, i, argument, true);
-                    default -> throw new IllegalArgumentException("Unsupported edit marker");
-                };
+            if (!(template.get(i) instanceof InvokeInstruction call)
+                    || call.opcode() != Opcode.INVOKESTATIC || !call.owner().matches(MARKERS)) continue;
+            String name = call.name().stringValue();
+            if (name.equals("when") && call.type().equalsString("(ZZ)V")) {
+                return Comparison.plan(source, template, i, parameters);
             }
+            require(name.equals("match") || name.equals("local"), "Unsupported edit marker");
+            var expression = new Expression(parameters, rule.parent().orElseThrow().thisClass().asSymbol(),
+                    target.majorVersion());
+            return expression.plan(source, template, i, name.equals("local"));
         }
         throw new IllegalArgumentException("Missing match, local or when");
     }
 
-    private static List<Instruction> instructions(MethodModel method, int argument) {
+    private static List<Instruction> instructions(MethodModel method, int firstLocal) {
         var body = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
         require(body.exceptionHandlers().isEmpty(), "Exception handlers are unsupported");
         var seen = new HashSet<Label>();
@@ -127,8 +148,8 @@ public final class Weaver {
             if (element instanceof LabelTarget binding) seen.add(binding.label());
             if (!(element instanceof Instruction op)) continue;
             if (op instanceof BranchInstruction jump) require(!seen.contains(jump.target()), "Unsupported back edge");
-            if (op instanceof StoreInstruction store) require(store.slot() > argument, "Parameter reassigned");
-            if (op instanceof IncrementInstruction inc) require(inc.slot() > argument, "Parameter modified");
+            if (op instanceof StoreInstruction store) require(store.slot() >= firstLocal, "Parameter reassigned");
+            if (op instanceof IncrementInstruction inc) require(inc.slot() >= firstLocal, "Parameter modified");
             require(!(op instanceof LookupSwitchInstruction || op instanceof TableSwitchInstruction),
                     "Switch expressions are unsupported");
             ops.add(op);

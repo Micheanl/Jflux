@@ -114,7 +114,7 @@ class WeaverTest {
 
     @Test
     void rejectsUnprovenIntInitializers() {
-        reject(Narrow.class, "int source");
+        reject(Narrow.class, "typed parameter");
     }
 
     @Test

@@ -16,49 +16,52 @@ dependencies {
 }
 
 val classes = layout.buildDirectory.dir("classes/java/main")
-val original = classes.map { it.file("vendor/Combat.class") }
-val template = classes.map { it.file("io/jflux/examples/Bonus.class") }
-val patched = layout.buildDirectory.dir("patched")
-val bundleFile = layout.buildDirectory.file("patch.zip")
+val runtime = sourceSets.main.get().runtimeClasspath
 
-fun compilePatch(command: String, destination: Provider<RegularFile>) = tasks.register<JavaExec>(command) {
-    group = "examples"
-    dependsOn(tasks.classes)
-    classpath = compiler
-    mainClass.set("io.jflux.cli.Main")
-    inputs.files(original, template)
-    outputs.file(destination)
-    val target = original.get().asFile
-    val rule = template.get().asFile
-    val output = destination.get().asFile
-    doFirst {
-        val hash = MessageDigest.getInstance("SHA-256").digest(target.readBytes())
-        output.parentFile.mkdirs()
-        Files.deleteIfExists(output.toPath())
-        val mode = if (command == "patch") "apply" else command
-        args(mode, target, rule, output, "--expect", HexFormat.of().formatHex(hash))
+fun example(suffix: String, targetName: String, ruleName: String, entry: String) {
+    val original = classes.get().file("vendor/$targetName.class").asFile
+    val rule = classes.get().file("io/jflux/examples/$ruleName.class").asFile
+    val patched = layout.buildDirectory.dir("patched$suffix")
+    val archive = layout.buildDirectory.file("patch$suffix.zip").get().asFile
+
+    fun compilePatch(name: String, mode: String, output: File) = tasks.register<JavaExec>(name + suffix) {
+        group = "examples"
+        dependsOn(tasks.classes)
+        classpath = compiler
+        mainClass.set("io.jflux.cli.Main")
+        inputs.files(original, rule)
+        outputs.file(output)
+        doFirst {
+            val hash = MessageDigest.getInstance("SHA-256").digest(original.readBytes())
+            output.parentFile.mkdirs()
+            Files.deleteIfExists(output.toPath())
+            args(mode, original, rule, output, "--expect", HexFormat.of().formatHex(hash))
+        }
+    }
+
+    val patch = compilePatch("patch", "apply", patched.get().file("vendor/$targetName.class").asFile)
+    val bundle = compilePatch("bundle", "bundle", archive)
+
+    val run = tasks.register<JavaExec>("run$suffix") {
+        group = "examples"
+        dependsOn(patch)
+        classpath = files(patched) + runtime
+        mainClass.set("io.jflux.examples.$entry")
+        jvmArgs("-Xverify:all")
+    }
+
+    val agent = tasks.register<JavaExec>("run${suffix}Agent") {
+        group = "examples"
+        dependsOn(bundle, startupAgent)
+        classpath = runtime
+        mainClass.set("io.jflux.examples.$entry")
+        jvmArgs("-Xverify:all", "-javaagent:${startupAgent.singleFile}=$archive")
+    }
+
+    tasks.check {
+        dependsOn(run, agent)
     }
 }
 
-val patch = compilePatch("patch", patched.map { it.file("vendor/Combat.class") })
-val bundle = compilePatch("bundle", bundleFile)
-
-val run = tasks.register<JavaExec>("run") {
-    group = "examples"
-    dependsOn(patch)
-    classpath = files(patched) + sourceSets.main.get().runtimeClasspath
-    mainClass.set("io.jflux.examples.Demo")
-    jvmArgs("-Xverify:all")
-}
-
-val runAgent = tasks.register<JavaExec>("runAgent") {
-    group = "examples"
-    dependsOn(bundle, startupAgent)
-    classpath = sourceSets.main.get().runtimeClasspath
-    mainClass.set("io.jflux.examples.Demo")
-    jvmArgs("-Xverify:all", "-javaagent:${startupAgent.singleFile}=${bundleFile.get().asFile}")
-}
-
-tasks.check {
-    dependsOn(run, runAgent)
-}
+example("", "Combat", "Bonus", "Demo")
+example("Types", "Types", "Typed", "TypeDemo")

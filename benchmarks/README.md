@@ -1,5 +1,58 @@
 # JFlux benchmarks
 
+## Multiple arguments and reference types
+
+Run from the project root with JDK 25. Add `-Pquick=true` for a smoke test.
+
+```sh
+./gradlew :benchmarks:compareTypes
+```
+
+[Pricing](src/quotes/java/io/jflux/benchmarks/Pricing.java) changes two methods
+in [Quote](src/quotes/java/vendor/Quote.java). The numeric case adds the third
+argument to a product of a `long` and a `double`. The string case trims a label
+before taking a substring. Half the input labels have surrounding spaces.
+Each fork checks 4,096 seeded inputs before timing either method.
+
+Compare the JFlux result against the [hand edit](src/manual/java/vendor/Quote.java)
+for each method. The original performs different work. Timing includes array
+access and input selection. Allocation includes objects created by the edits.
+Results are in `benchmarks/build/reports/jmh/types/` under `original.json`,
+`manual.json` and `jflux.json`. The full run uses three forks per method, one
+thread, four warmup and five measurement iterations of 250 ms each.
+
+To compare instructions from the two equivalent implementations, run the
+same check as CI. It ignores constant pool indices and keeps the symbolic
+names printed by `javap`.
+
+```bash
+./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:compileManualJava
+bash scripts/verify-bytecode.sh
+```
+
+### Local measurements
+
+Two full runs on OpenJDK 25.0.2, Ryzen 9 7945HX, Linux x86-64,
+with `taskset -c 8,10 ./gradlew --no-daemon :benchmarks:compareTypes`.
+Each score is the JMH mean in ns/op across 15 measurement iterations.
+The range covers the six individual fork means across both runs.
+
+| Method | Variant | Run 1 | Run 2 | Fork range | Bytes/op |
+| --- | --- | ---: | ---: | ---: | ---: |
+| total | Original | 1.095 | 1.065 | 1.053–1.135 | <0.001 |
+| total | Hand edit | 1.137 | 1.143 | 1.125–1.153 | <0.001 |
+| total | JFlux | 1.138 | 1.127 | 1.126–1.155 | <0.001 |
+| label | Original | 6.758 | 6.214 | 6.063–7.090 | 50.387 |
+| label | Hand edit | 10.901 | 10.513 | 10.364–11.844 | 76.801 |
+| label | JFlux | 10.677 | 10.726 | 10.588–10.937 | 76.801 |
+
+Trimming the string adds work and allocation compared with the original.
+JFlux emitted the same instructions as the hand edits. Differences in the
+timings between those equivalent versions fell within run-to-run variation.
+These measurements cover warm calls only.
+
+## Original integer suite with Mixin
+
 Run from the repository root with JDK 25. A quick run checks that all four
 implementations compile, load and pass the fixture assertions.
 
