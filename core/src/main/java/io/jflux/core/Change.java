@@ -54,7 +54,26 @@ record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Acti
         });
     }
 
+    private CodeTransform single() {
+        return CodeTransform.ofStateful(() -> new CodeTransform() {
+            private final Action action = bind.apply(List.of());
+            private int index;
+
+            @Override
+            public void accept(CodeBuilder out, CodeElement element) {
+                if (element instanceof Instruction op) {
+                    if (index >= start && index < end) action.accept(out, op, index);
+                    else out.with(op);
+                    index++;
+                } else {
+                    out.with(element);
+                }
+            }
+        });
+    }
+
     static CodeTransform combine(Body body, List<Change> edits) {
+        if (edits.size() == 1 && !edits.getFirst().guarded) return edits.getFirst().single();
         var method = body.method;
         var sorted = edits.stream().sorted(Comparator.comparingInt(Change::start)).toList();
         var guardedSites = new HashSet<Integer>();

@@ -1,6 +1,114 @@
 # JFlux benchmarks
 
+## Compiler and agent comparison
+
+Measurements below compare the constant-support revision with
+[`a18c6f8`](https://github.com/Micheanl/Jflux/commit/a18c6f8f3d53ec843a6e1237ada40bb13b957254)
+on OpenJDK 25.0.2, Ryzen 9 7945HX, Linux x86-64. Timings vary with
+JIT compilation, host load and storage. The older revision has no batch
+constant API.
+
+### Alternating compiler builds
+
+[Compare.java](Compare.java) loads two standalone CLI JARs in separate
+class loaders. It alternates their order and rotates the examples. Each
+JVM performs 20 warmup rounds and 16 measured rounds. Each round runs
+2,600 transforms of Combat, 900 of Edges and 1,300 of Defaults per build.
+The last output of each batch must match the expected class byte for byte.
+Every transform includes verification. The benchmark also records bytes
+allocated on the calling thread.
+
+Build the old revision separately and set `before` to its standalone
+`cli/build/libs/cli.jar`. From the checkout under test, run both orders.
+
+```bash
+./gradlew build
+after=cli/build/libs/cli.jar
+javac -proc:none -d benchmarks/build/compare benchmarks/Compare.java
+compare=(taskset -c 12,14 java -Djava.awt.headless=true -Xms256m -Xmx256m
+    -cp benchmarks/build/compare Compare)
+"${compare[@]}" "$before" "$after" > benchmarks/build/forward.csv
+"${compare[@]}" "$after" "$before" > benchmarks/build/reverse.csv
+```
+
+Times are medians of 32 batches in µs/class. The last column counts
+paired rounds where the new compiler took less time.
+
+| Class | Before | After | Less time | KiB before | KiB after | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Combat | 29.128 | 25.932 | 11.0% | 90.60 | 80.82 | 31/32 |
+| Edges | 83.242 | 65.907 | 20.8% | 219.48 | 178.33 | 31/32 |
+| Defaults | 63.704 | 47.252 | 25.8% | 210.65 | 143.45 | 32/32 |
+
+Across the two JVMs the new medians ranged from 25.15 to 26.98 µs for
+Combat, 64.66 to 67.28 µs for Edges and 46.45 to 48.49 µs for Defaults.
+The respective old ranges were 28.64–31.43, 77.81–85.70 and 63.38–66.79.
+An earlier pair of runs during development measured reductions of 13.3%,
+16.3% and 25.7%. The table uses the final clean build.
+
+The compiler now compares method signatures without repeatedly expanding
+descriptors and skips debug records in templates. It uses a simpler
+transform for a single unguarded edit. For a straight-line constructor
+starting with a no-argument superclass call, the compiler can establish
+receiver initialization without generating a temporary stack map.
+Other constructors still use frame analysis. All seven previous example
+outputs were byte-identical across builds.
+
+### Agent registration and process startup
+
+The single-class path passes the archive name directly to `ZipFile`.
+Both builds check the archive and class names before registering a
+transformer. The table shows two runs with the Defaults fixture pinned
+to CPUs 24 and 26. Each run shuffled the two builds in each round,
+discarded five warmup pairs and measured 60 pairs of fresh JVMs.
+For registration only, temporary benchmark builds recorded
+`System.nanoTime()` at entry to `premain` and immediately after registration.
+Separate uninstrumented builds timed process creation to the first
+verified result. No timing code ships in the agent.
+
+| Mode | Build | Median 1 | Median 2 | p95 1 | p95 2 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Registration, µs | Before | 1003 | 973 | 1147 | 1044 |
+| Registration, µs | After | 879 | 843 | 1173 | 935 |
+| Process to ready, ms | Before | 48.54 | 48.69 | 54.23 | 54.32 |
+| Process to ready, ms | After | 48.19 | 48.87 | 55.78 | 54.43 |
+
+Registration medians fell 12.4% and 13.4%. The whole-process paired
+median changes were −0.51 and +0.41 ms. Both 95% bootstrap intervals
+included zero. There is no clear end-to-end speedup on this workload.
+The [startup driver](#time-to-the-first-verified-result) accepts the
+previous agent JAR as its third argument for process-level comparisons.
+
+### Updating inlined constants
+
+The [constant examples](../docs/usage.md#inlined-constants) were timed with
+fresh JVMs on CPUs 24 and 26, JDK 25 classes with full debug information,
+warm files and default verification. The inputs and hashes were prepared
+outside the timer. Each CLI observation runs `apply` to a new output
+directory, including JVM startup and I/O. The binary example selects
+direct sites in two classes. The source example reproduces and rebuilds
+three classes, including derived expressions and a switch. They do
+different work. Every output was executed and checked.
+
+| Operation | Median 1, ms | Median 2, ms | p95 1 | p95 2 |
+| --- | ---: | ---: | ---: | ---: |
+| CLI, explicit binary sites | 108.4 | 120.1 | 114.7 | 147.5 |
+| CLI, source rebuild | 484.0 | 516.1 | 528.0 | 571.8 |
+| Three classes, offline | 40.6 | 39.7 | 69.3 | 51.6 |
+| Three classes, batch agent | 68.2 | 67.6 | 89.6 | 77.4 |
+| Paired batch agent increment | 26.8 | 26.5 | 44.0 | 40.9 |
+
+Each CLI run used two warmups and ten timed observations per mode.
+For the last three rows, each run used five warmups and 30 measured
+pairs of `ConstantCheck patched source` processes. Timing ran from process
+creation to successful exit, including the check. The agent received
+a prebuilt ZIP. Neither approach does a source rebuild at class load time.
+
 ## Weaving and agent startup
+
+The measurements in this section are from the earlier initializer
+release, `a18c6f8`. See the [paired comparison](#compiler-and-agent-comparison)
+for the subsequent compiler changes.
 
 These measurements cover different operations. The compiler transforms
 class bytes and verifies the result. The startup agent reads a prepared

@@ -40,7 +40,7 @@ final class AgentTest {
     }
 
     private Agent load(byte[] replacement) throws IOException {
-        var path = directory.resolve("sample patch.zip");
+        var path = directory.resolve("补丁 sample.zip");
         try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
             zip.putNextEntry(new ZipEntry("original.class"));
             zip.write(ORIGINAL);
@@ -49,7 +49,24 @@ final class AgentTest {
                 zip.write(replacement);
             }
         }
-        return new Agent(path);
+        return new Agent(path.toString());
+    }
+
+    @Test
+    void rejectsExtraEntriesEvenWhenBothClassesAreValid() throws IOException {
+        var path = directory.resolve("extra.zip");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
+            for (String name : List.of("original.class", "patched.class", "extra.class")) {
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write(ORIGINAL);
+            }
+        }
+        assertThrows(IOException.class, () -> new Agent(path.toString()));
+    }
+
+    @Test
+    void rejectsMalformedReplacementBeforeInstallation() {
+        assertThrows(IllegalArgumentException.class, () -> load(new byte[]{1, 2, 3}));
     }
 
     private ProtectionDomain domain(CodeSigner... signers) throws IOException {

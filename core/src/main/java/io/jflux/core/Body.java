@@ -40,10 +40,11 @@ final class Body {
 
     Body(MethodModel method) {
         this.method = method;
-        firstLocal = method.methodTypeSymbol().parameterList().stream()
-                .mapToInt(t -> TypeKind.from(t).slotSize()).sum()
-                + (method.flags().has(AccessFlag.STATIC) ? 0 : 1);
-        returnType = method.methodTypeSymbol().returnType();
+        var type = method.methodTypeSymbol();
+        int slot = method.flags().has(AccessFlag.STATIC) ? 0 : 1;
+        for (int i = 0; i < type.parameterCount(); i++) slot += TypeKind.from(type.parameterType(i)).slotSize();
+        firstLocal = slot;
+        returnType = type.returnType();
         code = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
         handlers = code.exceptionHandlers();
         maxLocals = ((CodeAttribute) code).maxLocals();

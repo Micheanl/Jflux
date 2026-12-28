@@ -21,6 +21,9 @@ public final class Main {
               hash   <original.class>
               apply  <original.class> <template.class> <output.class> --expect <sha256>
               bundle <original.class> <template.class> <patch.zip>    --expect <sha256>
+              hash   <class-dir>
+              apply  <class-dir> <constants.class> <output-dir> --expect <sha256> [--sources <source-dir>]
+              bundle <class-dir> <constants.class> <patch.zip>  --expect <sha256> [--sources <source-dir>]
             """;
 
     private Main() {}
@@ -37,10 +40,12 @@ public final class Main {
                 return 0;
             }
             if (args.length == 2 && args[0].equals("hash")) {
-                out.println(hash(Files.readAllBytes(Path.of(args[1]))));
+                var input = Path.of(args[1]);
+                out.println(Files.isDirectory(input) ? Batch.read(input).digest() : hash(Files.readAllBytes(input)));
                 return 0;
             }
-            if (args.length != 6 || !(args[0].equals("apply") || args[0].equals("bundle"))
+            boolean sources = args.length == 8 && args[6].equals("--sources");
+            if ((args.length != 6 && !sources) || !(args[0].equals("apply") || args[0].equals("bundle"))
                     || !args[4].equals("--expect")) {
                 err.print(USAGE);
                 return 2;
@@ -49,7 +54,19 @@ public final class Main {
                 err.println("Expected a 64-digit hexadecimal SHA-256 digest");
                 return 2;
             }
-            byte[] original = Files.readAllBytes(Path.of(args[1]));
+            var input = Path.of(args[1]);
+            if (Files.isDirectory(input)) {
+                var batch = Batch.read(input);
+                if (!batch.digest().equalsIgnoreCase(args[5])) {
+                    err.println("SHA-256 mismatch for " + input);
+                    return 1;
+                }
+                batch.write(Path.of(args[3]), Files.readAllBytes(Path.of(args[2])),
+                        args[0].equals("bundle"), sources ? Path.of(args[7]) : null);
+                return 0;
+            }
+            if (sources) throw new IllegalArgumentException("--sources requires a class directory");
+            byte[] original = Files.readAllBytes(input);
             if (!hash(original).equalsIgnoreCase(args[5])) {
                 err.println("SHA-256 mismatch for " + args[1]);
                 return 1;
@@ -88,7 +105,7 @@ public final class Main {
         }
     }
 
-    private static void entry(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
+    static void entry(ZipOutputStream zip, String name, byte[] bytes) throws IOException {
         var entry = new ZipEntry(name);
         entry.setTime(0);
         zip.putNextEntry(entry);

@@ -13,9 +13,9 @@ import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.TypeKind;
+import java.lang.classfile.constantpool.Utf8Entry;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.constant.ClassDesc;
-import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,11 +26,14 @@ import java.util.Map;
 public final class Weaver {
     static final ClassDesc MARKERS = Edit.class.describeConstable().orElseThrow();
 
+    private static final ClassFile PATCHES = ClassFile.of(ClassFile.DebugElementsOption.DROP_DEBUG,
+            ClassFile.LineNumbersOption.DROP_LINE_NUMBERS);
+
     private Weaver() {}
 
-    private record Signature(String name, MethodTypeDesc type) {
+    private record Signature(Utf8Entry name, Utf8Entry type) {
         static Signature of(MethodModel method) {
-            return new Signature(method.methodName().stringValue(), method.methodTypeSymbol());
+            return new Signature(method.methodName(), method.methodType());
         }
     }
 
@@ -65,7 +68,7 @@ public final class Weaver {
     public static byte[] apply(byte[] original, byte[] patch) {
         var file = ClassFile.of();
         var target = file.parse(original);
-        var rules = file.parse(patch);
+        var rules = PATCHES.parse(patch);
         var changes = plan(target, rules);
         byte[] output = file.transformClass(target, (builder, element) -> {
             if (element instanceof MethodModel method) {
@@ -125,11 +128,14 @@ public final class Weaver {
                         grouped.computeIfAbsent(Signature.of(root), unused -> new ArrayList<>()).add(definition);
                     }
                 } else {
-                    var matching = candidates.stream().filter(m -> matchesParameters(owner, m, rule)).toList();
-                    String signature = name + rule.methodType().stringValue();
-                    require(!matching.isEmpty(), "Missing target for " + signature);
-                    require(matching.size() == 1, "Ambiguous target for " + signature);
-                    var key = Signature.of(matching.getFirst());
+                    MethodModel match = null;
+                    for (var candidate : candidates) {
+                        if (!matchesParameters(owner, candidate, rule)) continue;
+                        if (match != null) throw new IllegalArgumentException("Ambiguous target for " + name + rule.methodType());
+                        match = candidate;
+                    }
+                    if (match == null) throw new IllegalArgumentException("Missing target for " + name + rule.methodType());
+                    var key = Signature.of(match);
                     grouped.computeIfAbsent(key, unused -> new ArrayList<>()).add(definition);
                 }
             }
@@ -142,21 +148,29 @@ public final class Weaver {
             try {
                 changes.put(key, transform(target, method, templates));
             } catch (IllegalArgumentException ex) {
-                throw new IllegalArgumentException(key.name + key.type.descriptorString() + ": " + ex.getMessage(), ex);
+                throw new IllegalArgumentException(key.name.stringValue() + key.type.stringValue() + ": " + ex.getMessage(), ex);
             }
+        }
+        if (changes.isEmpty() && rules.fields().stream().anyMatch(f -> f.findAttribute(Attributes.constantValue()).isPresent())) {
+            throw new IllegalArgumentException("Use a class directory or the Constants API to update inlined callers");
         }
         require(!changes.isEmpty(), "Empty patch");
         return changes;
     }
 
     private static boolean matchesParameters(ClassDesc owner, MethodModel method, MethodModel rule) {
+        boolean targetStatic = method.flags().has(AccessFlag.STATIC);
+        boolean ruleStatic = rule.flags().has(AccessFlag.STATIC);
+        if (targetStatic && !ruleStatic) return false;
         var expected = method.methodTypeSymbol();
-        if (method.flags().has(AccessFlag.STATIC)) {
-            if (!rule.flags().has(AccessFlag.STATIC)) return false;
-        } else if (rule.flags().has(AccessFlag.STATIC)) {
-            expected = expected.insertParameterTypes(0, owner);
+        var actual = rule.methodTypeSymbol();
+        int offset = !targetStatic && ruleStatic ? 1 : 0;
+        if (expected.parameterCount() + offset != actual.parameterCount()
+                || offset == 1 && !owner.equals(actual.parameterType(0))) return false;
+        for (int i = 0; i < expected.parameterCount(); i++) {
+            if (!expected.parameterType(i).equals(actual.parameterType(i + offset))) return false;
         }
-        return expected.parameterList().equals(rule.methodTypeSymbol().parameterList());
+        return true;
     }
 
     private static CodeTransform transform(ClassModel target, MethodModel method, List<RuleMethod> rules) {

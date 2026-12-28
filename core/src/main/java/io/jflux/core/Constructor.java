@@ -50,6 +50,22 @@ final class Constructor {
         return 2;
     }
 
+    private static boolean initializedAfterSuper(Body source) {
+        var ops = source.ops;
+        if (!source.handlers.isEmpty() || ops.size() < 3 || ops.getFirst().opcode() != Opcode.ALOAD_0
+                || !(ops.get(1) instanceof InvokeInstruction init) || init.opcode() != Opcode.INVOKESPECIAL
+                || !init.name().equalsString("<init>") || !init.type().equalsString("()V")
+                || !init.owner().equals(source.method.parent().orElseThrow().superclass().orElse(null))) return false;
+        for (int i = 2; i < ops.size() - 1; i++) {
+            switch (ops.get(i).opcode().kind()) {
+                case STORE, INCREMENT, BRANCH, LOOKUP_SWITCH, TABLE_SWITCH, RETURN, THROW_EXCEPTION,
+                     DISCONTINUED_JSR, DISCONTINUED_RET -> { return false; }
+                default -> {}
+            }
+        }
+        return ops.getLast().opcode() == Opcode.RETURN;
+    }
+
     static void check(Body source, Map<Change, Template> templates) {
         var starts = new HashSet<Integer>();
         for (var edit : templates.keySet()) {
@@ -61,6 +77,7 @@ final class Constructor {
             }
         }
 
+        if (!starts.contains(0) && !starts.contains(1) && initializedAfterSuper(source)) return;
         var owner = source.method.parent().orElseThrow().thisClass().asSymbol();
         var frames = StackProbe.frames(source.method, starts);
         templates.forEach((edit, template) -> {

@@ -211,14 +211,46 @@ see the edited values even when construction goes through `this(...)`.
 A field-only patch covers every directly initializing constructor. If the
 patch declares parameterized constructors, each matches its own overload.
 Use [`@Rule("<clinit>")`](docs/usage.md#static-blocks-and-fields) for arithmetic
-or recovery in a static block. JFlux rejects fields with `ConstantValue`
-because callers may already have inlined the value.
+or recovery in a static block. Use a separate [constant patch](#updating-inlined-constants)
+for values compiled into callers.
 
 ```sh
 ./gradlew :examples:runDefaults :examples:runDefaultsAgent
 ```
 
 See the [weaving and startup measurements](benchmarks/README.md#weaving-and-agent-startup).
+
+## Updating inlined constants
+
+With the original sources, declare just the new values in a separate patch.
+
+```java
+@Patch(Limits.class)
+final class NewLimits {
+    static final int MAX = 12;
+    static final String UNIT = "mi";
+}
+```
+
+Pass `--sources` to verify and recompile the trusted original source set.
+This updates folded arithmetic, strings and switch keys. Callers outside
+the set stay unchanged. For class files alone, mark reviewed direct uses.
+
+```java
+@Inlined("client.Route#unit")
+static final String UNIT = "mi";
+```
+
+A constant reference and a literal can compile to identical instructions.
+Inspect each site with `javap -p -s -c`. Use a descriptor for overloads
+or a one-based occurrence such as `client.Route#choose@1` for repeated loads.
+
+```sh
+./gradlew build
+bash scripts/constants.sh 25
+```
+
+[Commands and limits](docs/usage.md#inlined-constants) · [Examples](examples/src/constantpatch/java/io/jflux/examples) · [Performance](benchmarks/README.md#compiler-and-agent-comparison)
 
 ## Adding exception handlers
 

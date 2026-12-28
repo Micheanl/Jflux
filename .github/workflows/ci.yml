@@ -43,3 +43,5 @@ jobs:
         run: bash scripts/verify-bytecode.sh
       - name: Check transformed classes on four JVMs
         run: bash scripts/compatibility.sh 8 17 21 25
+      - name: Check constant owners and callers with and without sources
+        run: bash scripts/constants.sh 8 17 21 25

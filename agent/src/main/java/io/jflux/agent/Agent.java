@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.lang.classfile.ClassFile;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
-import java.nio.file.Path;
 import java.security.ProtectionDomain;
 import java.util.Arrays;
 import java.util.zip.ZipFile;
@@ -14,8 +13,8 @@ public final class Agent implements ClassFileTransformer {
     private final byte[] original;
     private final byte[] patched;
 
-    Agent(Path archive) throws IOException {
-        try (var zip = new ZipFile(archive.toFile())) {
+    Agent(String archive) throws IOException {
+        try (var zip = new ZipFile(archive)) {
             original = read(zip, "original.class");
             patched = read(zip, "patched.class");
             if (zip.size() != 2) {
@@ -34,10 +33,11 @@ public final class Agent implements ClassFileTransformer {
         if (args == null || args.isBlank()) {
             throw new IllegalArgumentException("Usage: -javaagent:agent.jar=path/to/patch.zip");
         }
-        instrumentation.addTransformer(new Agent(Path.of(args)));
+        if (args.startsWith("batch=")) BatchAgent.install(args.substring(6), instrumentation);
+        else instrumentation.addTransformer(new Agent(args));
     }
 
-    private static byte[] read(ZipFile zip, String name) throws IOException {
+    static byte[] read(ZipFile zip, String name) throws IOException {
         var entry = zip.getEntry(name);
         if (entry == null) {
             throw new IOException("Missing " + name + " in " + zip.getName());
@@ -53,6 +53,11 @@ public final class Agent implements ClassFileTransformer {
         if (!target.equals(name)) {
             return null;
         }
+        return replace(module, loader, name, old, domain, bytes, original, patched);
+    }
+
+    static byte[] replace(Module module, ClassLoader loader, String name, Class<?> old, ProtectionDomain domain,
+                          byte[] bytes, byte[] original, byte[] patched) {
         var source = domain == null ? null : domain.getCodeSource();
         if (module == null || module.isNamed() || loader != ClassLoader.getSystemClassLoader()
                 || old != null || source == null || source.getCodeSigners() != null

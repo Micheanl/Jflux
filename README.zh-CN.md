@@ -196,13 +196,47 @@ final class DefaultsPatch {
 
 只写字段时，规则覆盖所有直接初始化实例的构造器。补丁类中如果声明了带参数的构造器，
 则按构造器签名分别匹配。静态块中的算术表达式和异常处理可以用 [`@Rule("<clinit>")`](docs/usage.md#static-blocks-and-fields)。
-编译期常量可能已经内联到其他类，JFlux 会拒绝改写带有 `ConstantValue` 的字段。
+编译期常量使用下面的批量改写方式。
 
 ```sh
 ./gradlew :examples:runDefaults :examples:runDefaultsAgent
 ```
 
 织入耗时与 Agent 启动开销分开测量，详见[基准报告](benchmarks/README.md#weaving-and-agent-startup)。
+
+## 同步修改已内联的常量
+
+有原始源码时，只需要在独立的补丁类中写出常量的新值。
+
+```java
+@Patch(Limits.class)
+final class NewLimits {
+    static final int MAX = 12;
+    static final String UNIT = "mi";
+}
+```
+
+用 `--sources` 提供可信的原版源码目录。JFlux 先核对原始编译产物，再在内存中修改声明，
+重新编译目录内的调用方。示例中的 `MAX * 2` 会从 14 变成 24，拼接字符串和
+`switch` 的分支也会同步更新。目录以外的调用方保持原样。
+
+只有类文件时，用 `@Inlined` 指定已核实的直接引用位置。
+
+```java
+@Inlined("client.Route#unit")
+static final String UNIT = "mi";
+```
+
+常量引用和普通字面量可能生成完全相同的指令，不能仅凭值推断出处。
+没有源码时，请用 `javap -p -s -c` 确认每个位置。重载可写成 `client.Route#limit()I`，
+同一方法多处加载可用 `client.Route#choose@1` 指定第一个匹配项。
+
+```sh
+./gradlew build
+bash scripts/constants.sh 25
+```
+
+[完整命令与适用范围](docs/usage.md#inlined-constants) · [常量示例](examples/src/constantpatch/java/io/jflux/examples) · [性能对照](benchmarks/README.md#compiler-and-agent-comparison)
 
 ## 在模板中添加异常处理
 

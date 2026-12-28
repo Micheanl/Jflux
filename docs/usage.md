@@ -230,9 +230,159 @@ static int read() {
 Only the selected computation changes. The template's initializer never
 runs during weaving. An uncaught failure still occurs when the JVM initializes
 the target. A class must already have the required initialization code.
-JFlux rejects `ConstantValue` fields and leaves compiled callers unchanged.
+Use the [batch API](#inlined-constants) for `ConstantValue` fields.
 See [InitializerTest](../core/src/test/java/io/jflux/core/InitializerTest.java)
 for object and array allocation, conflicting rules and failure handling.
+
+## Inlined constants
+
+Use a separate `@Patch` class with just the new `static final` declarations.
+JFlux reads their `ConstantValue` attributes without loading the template.
+All eight primitive types and `String` are supported. Match the original
+field names and types. A field initialized by a runtime call belongs to
+[static blocks and fields](#static-blocks-and-fields).
+
+A Java compiler resolves references to constant variables at compile time
+([JLS §13.1](https://docs.oracle.com/javase/specs/jls/se25/html/jls-13.html#jls-13.1)).
+For example, `return Limits.MAX;` and `return 7;` can generate identical
+instructions. An expression such as `Limits.MAX * 2` can become just `14`.
+Use the original sources when available. Never use a whole-program search
+for the old literal as evidence that a load came from a particular field.
+
+### Rebuild the source set
+
+[NewLimits](../examples/src/constantpatch/java/io/jflux/examples/NewLimits.java)
+changes the two declarations in [Limits](../examples/src/constants/java/vendor/Limits.java).
+
+```java
+@Patch(Limits.class)
+final class NewLimits {
+    static final int MAX = 12;
+    static final String UNIT = "mi";
+}
+```
+
+This standalone example builds a small input tree with JDK 25 and Bash.
+In a real build, pin the class directory hash from a reviewed input.
+
+```bash
+./gradlew build
+cli=cli/build/libs/cli.jar
+agent=agent/build/libs/agent.jar
+sources=examples/src/constants/java
+patches=examples/src/constantpatch/java/io/jflux/examples
+out=$(mktemp -d)
+javac -proc:none -g -d "$out/classes" "$sources"/{client,vendor}/*.java
+javac -proc:none -cp "api/build/libs/api.jar:$out/classes" \
+    -d "$out/rules" "$patches"/*.java
+javac -proc:none -cp "$out/classes" -d "$out/check" \
+    examples/src/compatibility/java/io/jflux/examples/ConstantCheck.java
+expected=$(java -jar "$cli" hash "$out/classes")
+rule="$out/rules/io/jflux/examples/NewLimits.class"
+java -jar "$cli" apply "$out/classes" "$rule" "$out/result" \
+    --expect "$expected" --sources "$sources"
+java -Xverify:all -cp "$out/check:$out/result" \
+    io.jflux.examples.ConstantCheck patched source
+```
+
+Supply **trusted sources for the exact original version**. JFlux reads
+UTF-8 Java files under the source directory, checks that the original
+compilation reproduces every input class byte for byte, edits the specified
+initializer expressions in memory and recompiles the full set. This
+updates uses inside the owner, downstream constants, branches, switch keys,
+annotations and folded expressions. The original files stay untouched.
+Equal-valued references can produce identical bytes even from different
+sources, so the byte check alone cannot establish provenance.
+
+Use one self-contained source set with a common Java release and debug
+profile. The compiler infers the release, standard debug modes and parameter
+metadata. Only JDK classes and the supplied sources are available. Annotation
+processing and implicit compilation are disabled. A missing class, mismatched
+baseline, compilation error or change in the emitted class names aborts the
+operation before publication. Callers outside this set remain unchanged.
+
+### Select direct uses in class files
+
+When only binaries are available, inspect the callers with `javap -p -s -c`.
+[BinaryLimits](../examples/src/constantpatch/java/io/jflux/examples/BinaryLimits.java)
+names the uses in [Route](../examples/src/constants/java/client/Route.java)
+and in the declaring class.
+
+```java
+@Patch(Limits.class)
+final class BinaryLimits {
+    @Inlined({"#current", "client.Route#limit()I", "client.Route#choose@1"})
+    static final int MAX = 12;
+
+    @Inlined("client.Route#unit")
+    static final String UNIT = "mi";
+}
+```
+
+| Selector | Effect |
+| --- | --- |
+| `#current` | Select a method in the constant owner |
+| `client.Route#unit` | Select a unique method with a unique old literal |
+| `client.Route#limit()I` | Select a specific JVM method descriptor |
+| `client.Route#choose@1` | Select the first matching load in instruction order |
+| `client.Other#ALIAS` | Update a static final copy of the same type and value |
+
+Occurrences are one-based and count only explicit loads of the old value.
+Use binary names such as `app.Outer$Inner`. Every constant needs an explicit
+site list. Include all direct uses, including reads of any alias. Missing,
+ambiguous, stale and overlapping selections fail. A site is a claim by the
+patch author about a particular load. JFlux cannot prove its origin, detect
+an omitted use or infer folded expressions. Use the source path for those.
+The source path follows source references and does not use the site lists.
+
+The binary example deliberately includes only the two classes with direct
+uses. Run it after the setup above.
+
+```bash
+mkdir -p "$out/direct/vendor"
+cp "$out/classes/vendor/Limits.class" "$out/direct/vendor/"
+cp -R "$out/classes/client" "$out/direct/"
+javap -p -s -c -cp "$out/direct" client.Route
+direct=$(java -jar "$cli" hash "$out/direct")
+binary="$out/rules/io/jflux/examples/BinaryLimits.class"
+java -jar "$cli" apply "$out/direct" "$binary" "$out/selected" \
+    --expect "$direct"
+java -Xverify:all -cp "$out/check:$out/selected" \
+    io.jflux.examples.ConstantCheck patched binary
+```
+
+### Publish the classes together
+
+Directory hashes cover the sorted class paths and the SHA-256 of each
+class. The output directory contains all input classes, including unchanged
+ones. Keep resources on the class path separately. Output paths must be new.
+Use `bundle` with the same arguments to produce a ZIP of changed class pairs.
+
+```bash
+java -jar "$cli" bundle "$out/classes" "$rule" "$out/limits.zip" \
+    --expect "$expected" --sources "$sources"
+java -Xverify:all "-javaagent:$agent=batch=$out/limits.zip" \
+    -cp "$out/check:$out/classes" io.jflux.examples.ConstantCheck patched source
+```
+
+Use the batch agent with ordinary unsigned classes loaded by the system
+loader. Before registration it compares every changed class with the class
+path and checks for already loaded classes, named modules and signed JAR
+entries. If a check fails, the entire batch is skipped. The agent checks
+each actual definition again. There is no rollback if a later transformer
+or a class path change interferes during loading. For those environments,
+deploy the offline output as one unit. The archive contains original code
+and must come from a trusted source.
+
+The Java API takes class bytes keyed by binary name. Both calls return a
+complete map. Keep the input arrays immutable while using the result.
+
+```java
+var all = Constants.rebuild(classes, newLimitsBytes, sourceDirectory);
+var selected = Constants.apply(directClasses, binaryLimitsBytes);
+```
+
+Run `bash scripts/constants.sh 25` to check both paths after building.
 
 ## Adding a handler to a selected expression
 
@@ -338,10 +488,10 @@ java -jar "$cli" bundle "$target" "$template" "$out/patch.zip" --expect "$expect
 java -Xverify:all "-javaagent:$agent=$out/patch.zip" -cp "$classes" "$demo"
 ```
 
-The archive contains exactly `original.class` and `patched.class`. It includes
-the original bytecode. Treat both the archive and the compiler inputs as trusted
-code. The agent checks that the incoming bytes match the original. This check
-does not authenticate the replacement.
+A single-class archive contains exactly `original.class` and `patched.class`.
+It includes the original bytecode. Treat both the archive and the compiler
+inputs as trusted code. The agent checks incoming bytes against the original.
+This check does not authenticate the replacement.
 
 The agent handles the first definition by the system class loader in an
 unnamed module with an identifiable unsigned code source. It skips changed
