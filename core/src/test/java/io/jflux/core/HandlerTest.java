@@ -146,8 +146,12 @@ class HandlerTest {
     }
 
     @Test
-    void rejectsUninitializedConstructorReceiverBeforeSpilling() {
-        var error = assertThrows(IllegalArgumentException.class, () -> patch(Uninitialized.class));
-        assertTrue(error.getMessage().contains("uninitialized"), error::getMessage);
+    void restoresPendingConstructorReceiverWithoutReallocating() throws Throwable {
+        var lookup = patch(Uninitialized.class);
+        var construct = lookup.findStatic(lookup.lookupClass(), "construct",
+                MethodType.methodType(StringBuilder.class, String.class));
+        assertEquals(12, ((StringBuilder) construct.invokeExact("12")).capacity());
+        assertEquals(0, ((StringBuilder) construct.invokeExact("invalid")).capacity());
+        assertThrows(NegativeArraySizeException.class, () -> construct.invoke("-1"));
     }
 }

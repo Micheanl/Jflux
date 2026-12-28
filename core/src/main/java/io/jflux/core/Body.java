@@ -1,16 +1,21 @@
 package io.jflux.core;
 
+import java.lang.classfile.Attributes;
+import java.lang.classfile.CodeModel;
 import java.lang.classfile.Instruction;
 import java.lang.classfile.Label;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.TypeKind;
 import java.lang.classfile.attribute.CodeAttribute;
+import java.lang.classfile.attribute.StackMapFrameInfo.ObjectVerificationTypeInfo;
 import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.ExceptionCatch;
 import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.LabelTarget;
 import java.lang.classfile.instruction.LookupSwitchInstruction;
 import java.lang.classfile.instruction.TableSwitchInstruction;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,6 +24,8 @@ import java.util.Map;
 import java.util.TreeSet;
 
 final class Body {
+    private final CodeModel code;
+    final ClassDesc returnType;
     final List<Instruction> ops = new ArrayList<>();
     final List<ExceptionCatch> handlers;
     final TreeSet<Integer> boundaries = new TreeSet<>();
@@ -33,7 +40,8 @@ final class Body {
         firstLocal = method.methodTypeSymbol().parameterList().stream()
                 .mapToInt(t -> TypeKind.from(t).slotSize()).sum()
                 + (method.flags().has(AccessFlag.STATIC) ? 0 : 1);
-        var code = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
+        returnType = method.methodTypeSymbol().returnType();
+        code = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
         handlers = code.exceptionHandlers();
         maxLocals = ((CodeAttribute) code).maxLocals();
         for (var element : code) {
@@ -73,6 +81,19 @@ final class Body {
 
     int position(Label label) {
         return positions.get(label);
+    }
+
+    ClassDesc mergedReference(int join, int index) {
+        var frames = code.findAttribute(Attributes.stackMapTable());
+        if (frames.isPresent()) {
+            for (var frame : frames.get().entries()) {
+                if (position(frame.target()) == join && index < frame.stack().size()
+                        && frame.stack().get(index) instanceof ObjectVerificationTypeInfo type) {
+                    return type.classSymbol();
+                }
+            }
+        }
+        return ConstantDescs.CD_Object;
     }
 
     boolean isCounter(int slot, int position) {

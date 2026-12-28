@@ -92,6 +92,7 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
         private final Counter counter;
         private final List<TypeKind> stack;
         private final boolean direct;
+        private final Fragment.Exit exit;
         private final List<Segment> segments = new ArrayList<>();
         private final List<Cleanup> cleanups = new ArrayList<>();
         private Label begin;
@@ -106,6 +107,7 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
             this.counter = counter;
             this.stack = stack;
             this.direct = direct;
+            this.exit = new Fragment.Exit(source, to);
         }
 
         @Override
@@ -124,7 +126,7 @@ record HandlerTemplate(Body code, int start, int marker, ClassDesc result, Expre
                 begin = out.newBoundLabel();
                 resume = out.newLabel();
             }
-            out.with(op);
+            exit.copy(out, op, index);
             if (index + 1 < to && source.boundaries.contains(index + 1)) {
                 var boundary = out.newBoundLabel();
                 segments.add(new Segment(segments.isEmpty() ? begin : segments.getLast().end, boundary, index));

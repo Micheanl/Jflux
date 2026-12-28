@@ -29,7 +29,7 @@ record Comparison(List<Test> tests, int length) {
         int end = site + before.length;
         var last = (BranchInstruction) source.ops.get(end - 1);
         boolean loop = source.position(last.target()) <= site;
-        return Change.simple(site, end, false, out -> after.emit(out, last.target(), loop, match.counter));
+        return Change.replace(site, end, out -> after.emit(out, last.target(), loop, match.counter));
     }
 
     private static int split(Body template, int start, int marker, Expression expression) {

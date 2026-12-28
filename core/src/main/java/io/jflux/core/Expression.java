@@ -23,32 +23,35 @@ import static io.jflux.core.Weaver.require;
 import static java.lang.constant.ConstantDescs.*;
 
 record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, int majorVersion) {
-    List<Change> plan(Body source, List<Instruction> template, int marker, boolean local,
+    List<Change> plan(Body source, Body rule, int offset, int marker, boolean local,
                       boolean all, HandlerTemplate wrapper) {
+        var template = rule.ops.subList(offset, rule.ops.size());
+        marker -= offset;
         var signature = ((InvokeInstruction) template.get(marker)).typeSymbol();
         var pattern = template.subList(0, marker);
         require(pattern.stream().anyMatch(op -> op instanceof LoadInstruction || op instanceof InvokeInstruction
                 || op instanceof FieldInstruction), "Expected a typed parameter, field or call");
-        ClassDesc value = evaluate(pattern, null);
+        var selection = new Fragment(rule, offset, pattern);
+        ClassDesc value = selection.evaluate(this, null, signature.returnType());
         require(signature.parameterCount() == 1 && signature.parameterType(0).equals(signature.returnType())
                 && signature.returnType().equals(value.isPrimitive() ? value : CD_Object), "Marker type mismatch");
-        List<Instruction> tail;
+        Fragment tail;
         if (wrapper == null) {
-            tail = tail(template, marker, value);
+            tail = tail(rule, template, marker, value);
         } else {
             require(wrapper.result().equals(value), "Guarded rule must return the selected expression type");
-            tail = List.of();
+            tail = null;
         }
         var sites = new ArrayList<Change>();
+        if (local && wrapper == null) sites.addAll(SplitLocal.plan(source, selection, tail, kind(value)));
         for (int i = pattern.size(); i < source.ops.size(); i++) {
             if (local && !(source.ops.get(i) instanceof StoreInstruction store && store.typeKind() == kind(value))) continue;
             var counter = new Counter();
             int start = i - pattern.size();
-            if (!matches(pattern, source, start, counter)) continue;
+            if (!selection.matches(source, start, counter)) continue;
             require(source.singleEntry(start, local ? i + 1 : i), "External branch enters a matched expression");
             if (wrapper == null) {
-                var extra = tail.stream().map(counter::substitute).toList();
-                sites.add(Change.simple(start, i, true, out -> extra.forEach(out::with)));
+                sites.add(Change.append(source, start, i, out -> tail.emit(out, counter)));
             } else {
                 sites.add(wrapper.wrap(source, start, i, counter));
             }
@@ -57,7 +60,7 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         return sites;
     }
 
-    private List<Instruction> tail(List<Instruction> template, int marker, ClassDesc value) {
+    private Fragment tail(Body rule, List<Instruction> template, int marker, ClassDesc value) {
         require(template.getLast() instanceof ReturnInstruction ret && ret.typeKind() == kind(value),
                 "The edit must preserve the expression type");
 
@@ -70,9 +73,10 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         if (value.equals(CD_boolean) && negation(tail)) {
             tail = List.of(ConstantInstruction.ofIntrinsic(Opcode.ICONST_1), OperatorInstruction.of(Opcode.IXOR));
         }
-        var result = evaluate(tail, value);
+        var replacement = new Fragment(rule, rule.ops.size() - 1 - tail.size(), tail);
+        var result = replacement.evaluate(this, value, value);
         require(value.equals(result), "Cannot change " + value.displayName() + " to " + result.displayName());
-        return tail;
+        return replacement;
     }
 
     private static boolean negation(List<Instruction> tail) {
@@ -108,12 +112,6 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         return true;
     }
 
-    private ClassDesc evaluate(List<Instruction> ops, ClassDesc initial) {
-        var stack = operands(ops, initial);
-        require(stack.size() == 1, "The marker must select one complete expression");
-        return stack.getFirst();
-    }
-
     List<ClassDesc> operands(List<Instruction> ops, ClassDesc initial) {
         var stack = new ArrayList<ClassDesc>();
         if (initial != null) stack.add(initial);
@@ -132,7 +130,7 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         return end;
     }
 
-    private void step(List<ClassDesc> stack, Instruction op, boolean replacement) {
+    void step(List<ClassDesc> stack, Instruction op, boolean replacement) {
         ClassDesc type = switch (op) {
             case LoadInstruction load -> {
                 var parameter = parameters.get(load.slot());

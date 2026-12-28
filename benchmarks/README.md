@@ -1,5 +1,51 @@
 # JFlux benchmarks
 
+## Branch joins and stack recovery
+
+```sh
+./gradlew :benchmarks:compareJoins
+```
+
+[ChoiceRules](src/choices/java/io/jflux/benchmarks/ChoiceRules.java) adds three
+after the two branches reach their shared `Math.abs` call. The caller still
+multiplies the result and adds the base. The original skips the extra three.
+Compare `price` with the [hand edit](src/manual/java/vendor/Choice.java).
+
+[RecoveryRules](src/choices/java/io/jflux/benchmarks/RecoveryRules.java)
+guards the selected quotient in `base + (flag ? a : b) / divisor`.
+One divisor in 64 is zero. A handler supplies `-1` and the pending `long`
+base must be preserved. The [hand edit](src/manual/java/vendor/Recovery.java)
+uses a temporary for the quotient. The original benchmark caller handles the
+exception and returns `base - 1`.
+
+Each fork checks 4,096 seeded inputs before timing `price` and `recover`.
+The full run uses three forks per method, one worker, four warmup and five
+measurement iterations of 200 ms each. JSON results are in
+`benchmarks/build/reports/jmh/joins/{original,manual,jflux}.json`.
+Use `-Pquick=true` for a smoke test.
+
+### Join measurements
+
+Two runs on OpenJDK 25.0.2, Linux x86-64, Ryzen 9 7945HX, using
+`taskset -c 8,10 ./gradlew --no-daemon :benchmarks:compareJoins`.
+Times are JMH means in ns/op. The range covers the six fork means in each
+row. Allocation stayed below 0.001 B/op after warmup.
+
+| Method | Variant | Run 1 | Run 2 | Fork range |
+| --- | --- | ---: | ---: | ---: |
+| price | Original | 1.648 | 1.855 | 1.495–1.973 |
+| price | Hand edit | 1.700 | 1.540 | 1.504–1.731 |
+| price | JFlux | 1.847 | 1.521 | 1.505–2.068 |
+| recover | Caller catches | 1.659 | 1.897 | 1.627–1.970 |
+| recover | Hand edit | 1.619 | 1.718 | 1.608–1.780 |
+| recover | JFlux | 1.684 | 1.655 | 1.646–1.720 |
+
+For `price`, JFlux emitted the same instructions as the hand edit.
+For `recover`, it saved the already evaluated base in a local before the
+guarded expression. The relative timing of the patched and hand-edited
+implementations changed between runs. The measurements do not establish a
+consistent speed difference or cover cold exceptions and transformation time.
+
 ## Adding exception handlers in a patch
 
 ```sh
@@ -120,7 +166,7 @@ names printed by `javap`.
 
 ```bash
 ./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:patchFlow \
-    :benchmarks:patchHandlers :benchmarks:compileManualJava
+    :benchmarks:patchHandlers :benchmarks:patchJoins :benchmarks:compileManualJava
 bash scripts/verify-bytecode.sh
 ```
 

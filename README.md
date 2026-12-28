@@ -60,7 +60,7 @@ For a mixed-parameter example, run `./gradlew :examples:runTypes` or
 | Marker | What it selects |
 | --- | --- |
 | `match(expr)` | One occurrence of the compiled expression in the named method |
-| `local(expr)` | One expression immediately before a local variable store |
+| `local(expr)` | The value assigned to a local variable |
 | `when(old, replacement)` | A branch or loop condition, including short-circuit tests |
 | `index()` | A non-parameter `int` loop counter updated by `iinc` |
 
@@ -97,6 +97,47 @@ final class Typed {
 The original adds the fee after calling `subtotal`. Only the subtotal is
 scaled. See the [target](examples/src/main/java/vendor/Types.java) and the
 [complete template](examples/src/main/java/io/jflux/examples/Typed.java).
+
+## Editing a value where branches meet
+
+Select the entire choice, including its condition. Only the chosen arm
+runs. The edit applies once to its result.
+
+```java
+@Patch(Joins.class)
+final class JoinPatch {
+    static int abs(boolean left, int a, int b) {
+        return match(Math.abs(left ? a : b)) + 1;
+    }
+
+    static long scale(boolean left, long a, long b) {
+        return match(left ? a : b) * 2L;
+    }
+
+    static String pick(boolean first, boolean second,
+                       String a, String b, String c) {
+        return local(first ? a : second ? b : c).trim();
+    }
+}
+```
+
+In [Joins](examples/src/main/java/vendor/Joins.java), `scale` adds three
+after the choice. Either path now doubles the selected value before that
+addition. An integer `switch` expression can also be selected. For a simple
+`if/else` that assigns both arms to the same slot and immediately reads it
+at the join, use `local(flag ? a : b)`.
+
+The [full template](examples/src/main/java/io/jflux/examples/JoinPatch.java)
+also recovers a failed parse inside a call. Its pending reference, `long`
+and `double` arguments survive recovery without being evaluated again.
+In `buffer`, the edit handles the argument to `new StringBuilder(...)`
+while the receiver is still uninitialized. The constructor runs once and
+its own exceptions propagate.
+
+```sh
+./gradlew :examples:runJoins
+./gradlew :examples:runJoinsAgent
+```
 
 ## Adding exception handlers
 
@@ -191,9 +232,11 @@ exception handlers.
 The expression selected by `match` or `local` may cross the start or end
 of a protected region. Each original instruction keeps its own protection.
 Appended operations inherit the protection of the final matched instruction.
-Selections must preserve the value type and cannot cross a branch join or
-allow a jump into the middle. A rejected edit leaves the original bytes
-unchanged. See the [usage guide](docs/usage.md) for the supported forms.
+Every selected path must supply one compatible value at the join.
+Include all incoming arms. An external jump into the middle, a backward
+jump within the selected expression or a direct constructor edit is
+unsupported. A rejected edit leaves the original bytes unchanged.
+See the [usage guide](docs/usage.md) for the supported forms.
 
 The compiler and agent run on JDK 25. CI exercises offline output on Java 8,
 17, 21 and 25 with and without debug metadata. Test your actual library and

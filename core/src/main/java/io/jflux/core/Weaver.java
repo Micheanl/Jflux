@@ -170,10 +170,9 @@ public final class Weaver {
                 edits.add(Comparison.plan(source, template, start, i, expression));
                 start = i + 1;
             } else if (name.equals("match") || name.equals("local")) {
-                var rest = template.ops.subList(start, template.ops.size());
                 var wrapper = template.handlers.isEmpty() ? null
                         : new HandlerTemplate(template, start, i, rule.methodTypeSymbol().returnType(), expression);
-                edits.addAll(expression.plan(source, rest, i - start, name.equals("local"), all, wrapper));
+                edits.addAll(expression.plan(source, template, start, i, name.equals("local"), all, wrapper));
                 return;
             } else {
                 throw new IllegalArgumentException("Unsupported marker " + name);

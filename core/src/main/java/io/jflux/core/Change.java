@@ -26,9 +26,18 @@ record Change(int start, int end, boolean guarded, Function<List<TypeKind>, Acti
         default void finish(CodeBuilder out) {}
     }
 
-    static Change simple(int start, int end, boolean append, Consumer<CodeBuilder> emit) {
+    static Change append(Body body, int start, int end, Consumer<CodeBuilder> emit) {
+        return new Change(start, end, false, stack -> {
+            var exit = new Fragment.Exit(body, end);
+            return (out, op, index) -> {
+                exit.copy(out, op, index);
+                if (index + 1 == end) emit.accept(out);
+            };
+        });
+    }
+
+    static Change replace(int start, int end, Consumer<CodeBuilder> emit) {
         return new Change(start, end, false, stack -> (out, op, index) -> {
-            if (append) out.with(op);
             if (index + 1 == end) emit.accept(out);
         });
     }

@@ -16,6 +16,8 @@ val batches = sourceSets.create("batches")
 val flow = sourceSets.create("flow")
 val divisions = sourceSets.create("divisions")
 val handlers = sourceSets.create("handlers")
+val choices = sourceSets.create("choices")
+val joins = sourceSets.create("joins")
 val compiler = configurations.create("compiler") { isTransitive = false }
 
 val examples = project(":examples").layout.buildDirectory
@@ -32,8 +34,10 @@ dependencies {
     add(flow.compileOnlyConfigurationName, batches.output)
     add(divisions.compileOnlyConfigurationName, project(":api"))
     add(handlers.compileOnlyConfigurationName, divisions.output)
+    add(choices.compileOnlyConfigurationName, project(":api"))
+    add(joins.compileOnlyConfigurationName, choices.output)
     add(jmh.compileOnlyConfigurationName, original)
-    for (suite in listOf(jmh, typed, flow, handlers)) {
+    for (suite in listOf(jmh, typed, flow, handlers, joins)) {
         add(suite.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
         add(suite.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
     }
@@ -98,7 +102,7 @@ fun measurements(suite: SourceSet, variants: Map<String, FileCollection>, prefix
             args("-f", "1", "-wi", "1", "-i", "1", "-w", "100ms", "-r", "100ms")
         } else {
             val duration = when (suite) {
-                handlers -> "200ms"
+                handlers, joins -> "200ms"
                 typed -> "250ms"
                 else -> "300ms"
             }
@@ -135,6 +139,15 @@ val handlerRuns = measurements(handlers, mapOf(
     "jflux" to patchFixture("Handlers", divisions, "Division", "DivisionRules")
 ), "Handlers")
 
+val joinRuns = measurements(joins, mapOf(
+    "original" to choices.output,
+    "manual" to manual.output,
+    "jflux" to files(
+        patchFixture("Joins", choices, "Choice", "ChoiceRules"),
+        patchFixture("Recovery", choices, "Recovery", "RecoveryRules")
+    )
+), "Joins")
+
 tasks.register("compare") {
     group = "benchmark"
     description = "Compare original, hand-edited, JFlux and SpongePowered Mixin bytecode with JMH."
@@ -157,6 +170,12 @@ tasks.register("compareHandlers") {
     group = "benchmark"
     description = "Compare caller-side, hand-written and injected catch and finally blocks."
     dependsOn(handlerRuns)
+}
+
+tasks.register("compareJoins") {
+    group = "benchmark"
+    description = "Compare branch joins and recovery with a pending long operand."
+    dependsOn(joinRuns)
 }
 
 tasks.jar {

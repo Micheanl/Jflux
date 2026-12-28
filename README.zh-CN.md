@@ -91,6 +91,43 @@ final class Typed {
 只使用实例方法参数时可以直接写实例模板。静态目标使用不带实例参数的静态模板。
 找不到匹配或出现歧义时，转换器会报告错误。
 
+## 修改分支汇合后的值
+
+把条件和各分支一起写进标记。运行时只求值被选中的分支，补丁对结果生效一次。
+
+```java
+@Patch(Joins.class)
+final class JoinPatch {
+    static int abs(boolean left, int a, int b) {
+        return match(Math.abs(left ? a : b)) + 1;
+    }
+
+    static long scale(boolean left, long a, long b) {
+        return match(left ? a : b) * 2L;
+    }
+
+    static String pick(boolean first, boolean second,
+                       String a, String b, String c) {
+        return local(first ? a : second ? b : c).trim();
+    }
+}
+```
+
+[原方法](examples/src/main/java/vendor/Joins.java)中的 `scale` 在选择后加三。
+打补丁后，无论选中哪一边，都会先把选中的值翻倍，再加三。
+也可以选择整数 `switch` 表达式。简单的 `if/else` 如果两侧都给同一个局部变量槽位赋值，
+汇合后立即读取该槽位，就可以用 `local(flag ? a : b)` 匹配。
+
+[完整模板](examples/src/main/java/io/jflux/examples/JoinPatch.java)还演示了
+如何在调用参数解析失败时恢复。已经求值的引用、`long` 和 `double` 参数都能保留，
+无需重新执行。即使 `new StringBuilder(...)` 的对象尚未初始化，
+`buffer` 也能修补构造器实参。构造器只执行一次，自身抛出的异常仍向外传播。
+
+```sh
+./gradlew :examples:runJoins
+./gradlew :examples:runJoinsAgent
+```
+
 ## 在模板中添加异常处理
 
 `try` 块从选中的表达式开始，用普通 Java 的 `catch` 提供回退值，
@@ -179,7 +216,8 @@ final class FlowPatch {
 这是实验性编译器。目标方法可以包含嵌套循环、switch 和异常处理器。
 `match` 或 `local` 选中的表达式可以跨越异常保护区的起止位置。
 原指令各自的保护范围保持不变，追加的运算沿用最后一条匹配指令的保护范围。
-改写必须保持原值类型，不能跨越分支汇合点，也不能有外部跳转进入片段中间。
+汇合时每条路径都要提供一个类型兼容的值，匹配时要包含所有进入汇合点的分支。
+暂不支持外部跳入所选片段中间、片段内部回跳或直接改写构造器本身。
 转换失败时原始字节保持不变。详见[使用指南](docs/usage.md)。
 
 编译器和 Agent 使用 JDK 25。持续集成在 Java 8、17、21、25 上运行离线改写后的示例，

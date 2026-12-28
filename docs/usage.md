@@ -56,6 +56,29 @@ On Java 8 use `String.concat` with non-null strings. JFlux rejects
 `invokedynamic` string concatenation when targeting pre-Java 9 class files.
 Templates cannot introduce dependencies on their own helper classes.
 
+## Selecting a value across branches
+
+Put the complete choice inside the existing marker. For the target
+`Math.abs(left ? a : b)`, these rules have different effects.
+
+| Expression | Effect |
+| --- | --- |
+| `match(Math.abs(left ? a : b)) + 1` | Add one after the shared call |
+| `match(left ? a : b) + 1` | Add one before the shared call |
+| `match(b) + 1` | Add one only on the right arm |
+| `match(Math.abs(b)) + 1` | Rejected because another path reaches the call |
+
+The matcher compares forward jumps, operand slots, switch keys and target
+positions. Each path must produce exactly one compatible value. An edit
+at a join runs once for each evaluation of the selected expression. A
+different path that jumps directly to the same continuation skips the edit.
+
+Use `local(left ? a : b)` for a conditional initializer. Without a handler
+this also recognizes a simple `if/else` whose arms store to the same local
+and immediately read it at the join. The two stores keep their positions.
+See [JoinPatch](../examples/src/main/java/io/jflux/examples/JoinPatch.java)
+and the [integer switch tests](../core/src/test/java/io/jflux/core/SwitchJoinTest.java).
+
 ## Adding a handler to a selected expression
 
 Start a template's `try` with a single `match` or `local` expression.
@@ -96,12 +119,25 @@ escapes cleanup, the same exception object returns to the handlers of the
 instruction that failed. New exceptions raised by appended code, recovery
 or cleanup use the protection at the last matched instruction.
 
-The selected sequence must have one entry and preserve its value type.
-JFlux rejects jumps into its middle, pending uninitialized constructor
-receivers, and `when` rewrites that would move a condition across
-protection boundaries. The handler template must protect the entire
-match. Do not add a loop, switch, parameter assignment, a second marker
-or a lambda to that handler. Use a separate `@Rule` for another edit.
+### Recovering pending values
+
+For a guarded edit, JFlux derives the pending operand types from stack
+frames in a temporary copy of the method. It saves the live values to
+fresh locals and restores them in order after a successful edit or
+recovery. Earlier calls and array updates are never replayed.
+
+For `new StringBuilder(Integer.parseInt(left ? a : b))`, a handler around
+the parse can supply a fallback capacity. The original allocation and its
+duplicate references survive until the existing constructor call. If the
+handler rethrows, that constructor never runs. The constructor itself and
+its uninitialized `this` remain outside the supported set.
+
+The selected region must have one entry, forward internal branches and a
+compatible result. External jumps into its middle, unknown stack states
+and `when` edits moving conditions across protection boundaries are rejected.
+A handler template must protect the entire selection. Keep loops, switches,
+parameter assignments, extra markers and lambdas out of the handler body.
+Use a separate `@Rule` for another edit.
 
 See [HandlerPatch](../examples/src/main/java/io/jflux/examples/HandlerPatch.java)
 for the executable examples and [ProtectionTest](../core/src/test/java/io/jflux/core/ProtectionTest.java)

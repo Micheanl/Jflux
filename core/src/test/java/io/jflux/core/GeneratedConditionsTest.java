@@ -27,18 +27,36 @@ class GeneratedConditionsTest {
 
     @Test
     void matchesJavacResultsAndEvaluationOrder(@TempDir Path dir) throws Throwable {
+        compare(dir, false);
+    }
+
+    @Test
+    void matchesJavacForNestedConditionalValuesAndTheirSideEffects(@TempDir Path dir) throws Throwable {
+        compare(dir, true);
+    }
+
+    private static void compare(Path dir, boolean select) throws Throwable {
         var random = new Random(25);
         var original = new StringBuilder(HEADER);
         var manual = new StringBuilder(HEADER);
         var rules = new StringBuilder("""
                 package io.jflux.core;
                 import static io.jflux.api.Edit.when;
+                import static io.jflux.api.Edit.match;
                 @io.jflux.api.Patch(Gates.class)
                 class Rules {
                 """);
         for (int i = 0; i < CASES; i++) {
             String before = condition(random, 2 + random.nextInt(4));
             String after = condition(random, 2 + random.nextInt(4));
+            if (select) {
+                String choice = "(%s ? 2 : (%s ? -3 : 4))".formatted(before, after);
+                String method = "static int gate%d(int bits){trace=0; int v=%s; return 10*trace+v;}\n";
+                original.append(method.formatted(i, choice));
+                manual.append(method.formatted(i, choice + " + 1"));
+                rules.append("static int gate%d(int bits){return match(%s)+1;}\n".formatted(i, choice));
+                continue;
+            }
             String method = "static int gate%d(int bits){trace=0; if(%s) return trace; return -trace;}\n";
             original.append(method.formatted(i, before));
             manual.append(method.formatted(i, after));

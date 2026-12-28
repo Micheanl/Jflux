@@ -8,6 +8,7 @@ import java.lang.classfile.TypeKind;
 import java.lang.classfile.attribute.CodeAttribute;
 import java.lang.classfile.attribute.StackMapFrameInfo.ObjectVerificationTypeInfo;
 import java.lang.classfile.attribute.StackMapFrameInfo.SimpleVerificationTypeInfo;
+import java.lang.classfile.attribute.StackMapFrameInfo.UninitializedVerificationTypeInfo;
 import java.lang.classfile.attribute.StackMapFrameInfo.VerificationTypeInfo;
 import java.lang.classfile.instruction.ExceptionCatch;
 import java.lang.classfile.instruction.LabelTarget;
@@ -65,7 +66,7 @@ final class StackProbe {
             case SimpleVerificationTypeInfo.LONG -> TypeKind.LONG;
             case SimpleVerificationTypeInfo.DOUBLE -> TypeKind.DOUBLE;
             case SimpleVerificationTypeInfo.NULL -> TypeKind.REFERENCE;
-            case ObjectVerificationTypeInfo _ -> TypeKind.REFERENCE;
+            case ObjectVerificationTypeInfo _, UninitializedVerificationTypeInfo _ -> TypeKind.REFERENCE;
             default -> throw new IllegalArgumentException("Cannot spill uninitialized operand at patch site");
         };
     }
