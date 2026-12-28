@@ -151,12 +151,11 @@ public final class Weaver {
                     target.majorVersion());
             planRule(source, rule.method, expression, edits, rule.all);
         }
-        return Change.combine(edits);
+        return Change.combine(method, edits);
     }
 
     private static void planRule(Body source, MethodModel rule, Expression expression, List<Change> edits, boolean all) {
         var template = new Body(rule);
-        require(rule.code().orElseThrow().exceptionHandlers().isEmpty(), "Handlers belong in the target method");
         int start = 0;
         for (int i = 0; i < template.ops.size(); i++) {
             var op = template.ops.get(i);
@@ -172,12 +171,15 @@ public final class Weaver {
                 start = i + 1;
             } else if (name.equals("match") || name.equals("local")) {
                 var rest = template.ops.subList(start, template.ops.size());
-                edits.addAll(expression.plan(source, rest, i - start, name.equals("local"), all));
+                var wrapper = template.handlers.isEmpty() ? null
+                        : new HandlerTemplate(template, start, i, rule.methodTypeSymbol().returnType(), expression);
+                edits.addAll(expression.plan(source, rest, i - start, name.equals("local"), all, wrapper));
                 return;
             } else {
                 throw new IllegalArgumentException("Unsupported marker " + name);
             }
         }
+        require(template.handlers.isEmpty(), "A guarded template needs a match or local expression");
         require(start > 0 && start + 1 == template.ops.size() && template.ops.get(start).opcode() == Opcode.RETURN,
                 "Expected when statements or a final match/local expression");
     }

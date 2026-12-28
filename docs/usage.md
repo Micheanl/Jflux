@@ -56,6 +56,57 @@ On Java 8 use `String.concat` with non-null strings. JFlux rejects
 `invokedynamic` string concatenation when targeting pre-Java 9 class files.
 Templates cannot introduce dependencies on their own helper classes.
 
+## Adding a handler to a selected expression
+
+Start a template's `try` with a single `match` or `local` expression.
+Use familiar Java returns, multi-catch, rethrows and cleanup. For example,
+given a target that computes `base + Integer.parseInt(text) * 2`, the
+following template edits just the parsing step.
+
+```java
+static int parse(int base, String text, int[] audit) {
+    try {
+        return match(Integer.parseInt(text)) + 1;
+    } catch (NumberFormatException failure) {
+        return -7;
+    } finally {
+        audit[0]++;
+    }
+}
+```
+
+Each return supplies the **selected value**. The caller's multiplication
+and addition still run after recovery. With a base of 20, an input of
+`"4"` yields 30 and `"bad"` yields 6. The counter advances once per call.
+Values computed before the selected expression are preserved even when
+the JVM clears the operand stack on entry to a handler.
+
+JFlux copies the compiled handler code into the target. It remaps scratch
+locals, branches and handler entries. The template's handlers get first
+chance to catch an exception. An exception that escapes them still reaches
+the surrounding handlers. Use only fields, classes and methods accessible
+to the target at runtime. An explicit receiver such as `self` is useful
+for updating an instance in `finally`.
+
+### Crossing protected ranges
+
+An expression may span multiple exception table ranges. The original
+instructions and their protection boundaries stay in place. If an exception
+escapes cleanup, the same exception object returns to the handlers of the
+instruction that failed. New exceptions raised by appended code, recovery
+or cleanup use the protection at the last matched instruction.
+
+The selected sequence must have one entry and preserve its value type.
+JFlux rejects jumps into its middle, pending uninitialized constructor
+receivers, and `when` rewrites that would move a condition across
+protection boundaries. The handler template must protect the entire
+match. Do not add a loop, switch, parameter assignment, a second marker
+or a lambda to that handler. Use a separate `@Rule` for another edit.
+
+See [HandlerPatch](../examples/src/main/java/io/jflux/examples/HandlerPatch.java)
+for the executable examples and [ProtectionTest](../core/src/test/java/io/jflux/core/ProtectionTest.java)
+for class files with different handlers covering parts of one expression.
+
 ## Patching control flow
 
 Keep the original loops, handlers and switch statements in the target.

@@ -4,7 +4,9 @@ import java.lang.classfile.Instruction;
 import java.lang.classfile.Label;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.TypeKind;
+import java.lang.classfile.attribute.CodeAttribute;
 import java.lang.classfile.instruction.BranchInstruction;
+import java.lang.classfile.instruction.ExceptionCatch;
 import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.LabelTarget;
 import java.lang.classfile.instruction.LookupSwitchInstruction;
@@ -14,19 +16,26 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 final class Body {
     final List<Instruction> ops = new ArrayList<>();
+    final List<ExceptionCatch> handlers;
+    final TreeSet<Integer> boundaries = new TreeSet<>();
+    final int firstLocal;
+    final int maxLocals;
     private final Map<Label, Integer> positions = new HashMap<>();
     private final Map<Integer, List<Integer>> incoming = new HashMap<>();
 
     private final Map<Integer, List<Integer>> increments = new HashMap<>();
 
     Body(MethodModel method) {
-        int firstLocal = method.methodTypeSymbol().parameterList().stream()
+        firstLocal = method.methodTypeSymbol().parameterList().stream()
                 .mapToInt(t -> TypeKind.from(t).slotSize()).sum()
                 + (method.flags().has(AccessFlag.STATIC) ? 0 : 1);
         var code = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
+        handlers = code.exceptionHandlers();
+        maxLocals = ((CodeAttribute) code).maxLocals();
         for (var element : code) {
             if (element instanceof LabelTarget binding) positions.put(binding.label(), ops.size());
             if (element instanceof Instruction op) ops.add(op);
@@ -51,9 +60,9 @@ final class Body {
                 default -> {}
             }
         }
-        for (var handler : code.exceptionHandlers()) {
-            edge(-1, handler.tryStart());
-            edge(-1, handler.tryEnd());
+        for (var handler : handlers) {
+            boundaries.add(position(handler.tryStart()));
+            boundaries.add(position(handler.tryEnd()));
             edge(-1, handler.handler());
         }
     }

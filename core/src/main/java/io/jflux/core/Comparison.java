@@ -29,7 +29,7 @@ record Comparison(List<Test> tests, int length) {
         int end = site + before.length;
         var last = (BranchInstruction) source.ops.get(end - 1);
         boolean loop = source.position(last.target()) <= site;
-        return new Change(site, end, false, out -> after.emit(out, last.target(), loop, match.counter));
+        return Change.simple(site, end, false, out -> after.emit(out, last.target(), loop, match.counter));
     }
 
     private static int split(Body template, int start, int marker, Expression expression) {
@@ -87,7 +87,9 @@ record Comparison(List<Test> tests, int length) {
             var counter = new Counter();
             if (!matches(source, start, counter)) continue;
             require(site == null, "Ambiguous condition");
-            require(source.singleEntry(start, start + length), "Condition has an external entrance or exception boundary");
+            require(source.singleEntry(start, start + length)
+                            && source.boundaries.subSet(start, false, start + length, false).isEmpty(),
+                    "Condition has an external entrance or exception boundary");
             site = new Site(start, counter);
         }
         require(site != null, "No matching condition");

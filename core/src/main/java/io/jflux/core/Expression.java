@@ -23,7 +23,8 @@ import static io.jflux.core.Weaver.require;
 import static java.lang.constant.ConstantDescs.*;
 
 record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, int majorVersion) {
-    List<Change> plan(Body source, List<Instruction> template, int marker, boolean local, boolean all) {
+    List<Change> plan(Body source, List<Instruction> template, int marker, boolean local,
+                      boolean all, HandlerTemplate wrapper) {
         var signature = ((InvokeInstruction) template.get(marker)).typeSymbol();
         var pattern = template.subList(0, marker);
         require(pattern.stream().anyMatch(op -> op instanceof LoadInstruction || op instanceof InvokeInstruction
@@ -31,6 +32,32 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         ClassDesc value = evaluate(pattern, null);
         require(signature.parameterCount() == 1 && signature.parameterType(0).equals(signature.returnType())
                 && signature.returnType().equals(value.isPrimitive() ? value : CD_Object), "Marker type mismatch");
+        List<Instruction> tail;
+        if (wrapper == null) {
+            tail = tail(template, marker, value);
+        } else {
+            require(wrapper.result().equals(value), "Guarded rule must return the selected expression type");
+            tail = List.of();
+        }
+        var sites = new ArrayList<Change>();
+        for (int i = pattern.size(); i < source.ops.size(); i++) {
+            if (local && !(source.ops.get(i) instanceof StoreInstruction store && store.typeKind() == kind(value))) continue;
+            var counter = new Counter();
+            int start = i - pattern.size();
+            if (!matches(pattern, source, start, counter)) continue;
+            require(source.singleEntry(start, local ? i + 1 : i), "External branch enters a matched expression");
+            if (wrapper == null) {
+                var extra = tail.stream().map(counter::substitute).toList();
+                sites.add(Change.simple(start, i, true, out -> extra.forEach(out::with)));
+            } else {
+                sites.add(wrapper.wrap(source, start, i, counter));
+            }
+        }
+        require(sites.size() == 1 || (all && !sites.isEmpty()), "Expected 1 site, found " + sites.size());
+        return sites;
+    }
+
+    private List<Instruction> tail(List<Instruction> template, int marker, ClassDesc value) {
         require(template.getLast() instanceof ReturnInstruction ret && ret.typeKind() == kind(value),
                 "The edit must preserve the expression type");
 
@@ -45,18 +72,7 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         }
         var result = evaluate(tail, value);
         require(value.equals(result), "Cannot change " + value.displayName() + " to " + result.displayName());
-        var sites = new ArrayList<Change>();
-        for (int i = pattern.size(); i < source.ops.size(); i++) {
-            if (local && !(source.ops.get(i) instanceof StoreInstruction store && store.typeKind() == kind(value))) continue;
-            var counter = new Counter();
-            int start = i - pattern.size();
-            if (!matches(pattern, source, start, counter)) continue;
-            require(source.singleEntry(start, local ? i + 1 : i), "Expression crosses a control-flow or exception boundary");
-            var extra = tail.stream().map(counter::substitute).toList();
-            sites.add(new Change(start, i, true, out -> extra.forEach(out::with)));
-        }
-        require(sites.size() == 1 || (all && !sites.isEmpty()), "Expected 1 site, found " + sites.size());
-        return sites;
+        return tail;
     }
 
     private static boolean negation(List<Instruction> tail) {
@@ -178,7 +194,7 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         stack.add(type);
     }
 
-    private void checkReference(ClassDesc type) {
+    void checkReference(ClassDesc type) {
         while (type.isArray()) type = type.componentType();
         if (type.isPrimitive()) return;
         String nested = templateClass.descriptorString().replace(';', '$');

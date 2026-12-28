@@ -91,9 +91,41 @@ final class Typed {
 只使用实例方法参数时可以直接写实例模板。静态目标使用不带实例参数的静态模板。
 找不到匹配或出现歧义时，转换器会报告错误。
 
-## 循环、异常处理和多条规则
+## 在模板中添加异常处理
 
-循环和异常处理保留在[原始类](examples/src/main/java/vendor/Flow.java)中。
+`try` 块从选中的表达式开始，用普通 Java 的 `catch` 提供回退值，
+用 `finally` 执行清理。
+
+```java
+@Patch(Handlers.class)
+final class HandlerPatch {
+    static int parse(int base, String text, int[] audit) {
+        try {
+            return match(Integer.parseInt(text)) + 1;
+        } catch (NumberFormatException error) {
+            return -7;
+        } finally {
+            audit[0]++;
+        }
+    }
+}
+```
+
+[原方法](examples/src/main/java/vendor/Handlers.java)计算
+`base + Integer.parseInt(text) * 2`。解析失败时，`catch` 返回的 `-7`
+会代入原表达式继续计算，所以 `parse(20, "bad", audit)` 返回 `6`。
+成功和失败时清理都只执行一次。模板新增的 `catch` 优先于原有的外层处理器。
+[完整模板](examples/src/main/java/io/jflux/examples/HandlerPatch.java)
+还演示了如何保护 `long` 局部变量的赋值及处理嵌套异常。
+
+```sh
+./gradlew :examples:runHandlers
+./gradlew :examples:runHandlersAgent
+```
+
+## 循环和多条规则
+
+也可以修改[原始类](examples/src/main/java/vendor/Flow.java)已有的循环和异常处理逻辑。
 下面节选的 [FlowPatch](examples/src/main/java/io/jflux/examples/FlowPatch.java)
 为循环增加上限，改变短路求值时机，并在 `score` 中修改两处不同的表达式。
 
@@ -145,8 +177,10 @@ final class FlowPatch {
 ## 目前的边界
 
 这是实验性编译器。目标方法可以包含嵌套循环、switch 和异常处理器。
-选中的表达式必须是单入口的直线指令片段，改写后保持原类型，且不能跨越异常处理边界。
-模板只描述改动，不能在模板内另写循环或 `try`/`catch` 块。
+`match` 或 `local` 选中的表达式可以跨越异常保护区的起止位置。
+原指令各自的保护范围保持不变，追加的运算沿用最后一条匹配指令的保护范围。
+改写必须保持原值类型，不能跨越分支汇合点，也不能有外部跳转进入片段中间。
+转换失败时原始字节保持不变。详见[使用指南](docs/usage.md)。
 
 编译器和 Agent 使用 JDK 25。持续集成在 Java 8、17、21、25 上运行离线改写后的示例，
 同时覆盖保留和移除调试信息的类。请确认新增调用在目标 JVM 上可用。

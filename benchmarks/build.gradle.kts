@@ -14,6 +14,8 @@ val quotes = sourceSets.create("quotes")
 val typed = sourceSets.create("typed")
 val batches = sourceSets.create("batches")
 val flow = sourceSets.create("flow")
+val divisions = sourceSets.create("divisions")
+val handlers = sourceSets.create("handlers")
 val compiler = configurations.create("compiler") { isTransitive = false }
 
 val examples = project(":examples").layout.buildDirectory
@@ -28,8 +30,10 @@ dependencies {
     add(typed.compileOnlyConfigurationName, quotes.output)
     add(batches.compileOnlyConfigurationName, project(":api"))
     add(flow.compileOnlyConfigurationName, batches.output)
+    add(divisions.compileOnlyConfigurationName, project(":api"))
+    add(handlers.compileOnlyConfigurationName, divisions.output)
     add(jmh.compileOnlyConfigurationName, original)
-    for (suite in listOf(jmh, typed, flow)) {
+    for (suite in listOf(jmh, typed, flow, handlers)) {
         add(suite.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
         add(suite.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
     }
@@ -93,7 +97,11 @@ fun measurements(suite: SourceSet, variants: Map<String, FileCollection>, prefix
         if (quick) {
             args("-f", "1", "-wi", "1", "-i", "1", "-w", "100ms", "-r", "100ms")
         } else {
-            val duration = if (suite == typed) "250ms" else "300ms"
+            val duration = when (suite) {
+                handlers -> "200ms"
+                typed -> "250ms"
+                else -> "300ms"
+            }
             args("-f", "3", "-wi", "4", "-i", "5", "-w", duration, "-r", duration)
         }
         doFirst {
@@ -121,6 +129,12 @@ val flowRuns = measurements(flow, mapOf(
     "jflux" to patchFixture("Flow", batches, "Batch", "BatchRules")
 ), "Flow")
 
+val handlerRuns = measurements(handlers, mapOf(
+    "original" to divisions.output,
+    "manual" to manual.output,
+    "jflux" to patchFixture("Handlers", divisions, "Division", "DivisionRules")
+), "Handlers")
+
 tasks.register("compare") {
     group = "benchmark"
     description = "Compare original, hand-edited, JFlux and SpongePowered Mixin bytecode with JMH."
@@ -137,6 +151,12 @@ tasks.register("compareFlow") {
     group = "benchmark"
     description = "Compare two edits in a short-circuit guard and a loop with an exception handler."
     dependsOn(flowRuns)
+}
+
+tasks.register("compareHandlers") {
+    group = "benchmark"
+    description = "Compare caller-side, hand-written and injected catch and finally blocks."
+    dependsOn(handlerRuns)
 }
 
 tasks.jar {

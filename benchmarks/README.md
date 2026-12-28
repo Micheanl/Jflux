@@ -1,5 +1,53 @@
 # JFlux benchmarks
 
+## Adding exception handlers in a patch
+
+```sh
+./gradlew :benchmarks:compareHandlers
+```
+
+[DivisionRules](src/divisions/java/io/jflux/benchmarks/DivisionRules.java)
+wraps a division in `try`, returns `-1` on division by zero and increments
+an audit counter in `finally`. The [original](src/divisions/java/vendor/Division.java)
+uses the same fallback and cleanup in the benchmark caller. Both the
+[hand edit](src/manual/java/vendor/Division.java) and JFlux run the handlers
+inside the target method.
+
+The normal case uses only nonzero divisors. The occasional-failure case
+uses the same inputs with every 64th divisor replaced by zero. Each fork
+checks all 4,096 inputs in both modes, including the audit increment.
+Every iteration also checks that the number of cleanups equals the number
+of calls.
+
+The full run uses three forks per method, one thread, four warmup iterations
+and five measurement iterations of 200 ms each. Results are written to
+`benchmarks/build/reports/jmh/handlers/{original,manual,jflux}.json`.
+Use `-Pquick=true` for a smoke test. The exception cost depends on the JVM's
+optimizations for repeatedly thrown exceptions.
+
+### Handler measurements
+
+Two runs on OpenJDK 25.0.2, Linux x86-64, Ryzen 9 7945HX, using
+`taskset -c 8,10 ./gradlew --no-daemon :benchmarks:compareHandlers`.
+Each score is a JMH mean in ns/op. The range covers six fork means across
+both runs. All variants measured below 0.001 B/op after warmup.
+
+| Input | Implementation | Run 1 | Run 2 | Fork range |
+| --- | --- | ---: | ---: | ---: |
+| Normal | Caller catches | 1.203 | 1.210 | 1.186–1.238 |
+| Normal | Hand edit | 1.286 | 1.179 | 1.174–1.399 |
+| Normal | JFlux | 1.208 | 1.217 | 1.186–1.246 |
+| Every 64th fails | Caller catches | 1.188 | 1.182 | 1.172–1.192 |
+| Every 64th fails | Hand edit | 1.199 | 1.236 | 1.185–1.269 |
+| Every 64th fails | JFlux | 1.193 | 1.183 | 1.175–1.219 |
+
+For this whole-return example, the generated instructions and exception
+table match the hand edit. The timings vary between forks. They do not
+measure cold exceptions, transformation time or every possible placement.
+An expression inside a larger calculation can need additional local
+stores and loads, and crossing multiple ranges with `finally` can add
+cleanup paths to preserve the original exception routing.
+
 ## Loops, short-circuit guards and exception handlers
 
 Run from the project root with JDK 25. Add `-Pquick=true` for a smoke test.
@@ -72,7 +120,7 @@ names printed by `javap`.
 
 ```bash
 ./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:patchFlow \
-    :benchmarks:compileManualJava
+    :benchmarks:patchHandlers :benchmarks:compileManualJava
 bash scripts/verify-bytecode.sh
 ```
 

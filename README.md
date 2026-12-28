@@ -98,9 +98,41 @@ The original adds the fee after calling `subtotal`. Only the subtotal is
 scaled. See the [target](examples/src/main/java/vendor/Types.java) and the
 [complete template](examples/src/main/java/io/jflux/examples/Typed.java).
 
-## Loops, exceptions and multiple rules
+## Adding exception handlers
 
-Keep the loop and exception handling in the [original class](examples/src/main/java/vendor/Flow.java).
+Start the `try` block with the selected expression. Use ordinary Java
+`catch` and `finally` blocks to recover a value and run cleanup.
+
+```java
+@Patch(Handlers.class)
+final class HandlerPatch {
+    static int parse(int base, String text, int[] audit) {
+        try {
+            return match(Integer.parseInt(text)) + 1;
+        } catch (NumberFormatException error) {
+            return -7;
+        } finally {
+            audit[0]++;
+        }
+    }
+}
+```
+
+The [original](examples/src/main/java/vendor/Handlers.java) computes
+`base + Integer.parseInt(text) * 2`. A failed parse supplies `-7` to the
+surrounding calculation, so `parse(20, "bad", audit)` returns `6`.
+Cleanup runs once on either path. The template's catch runs before an
+existing outer handler. The [full template](examples/src/main/java/io/jflux/examples/HandlerPatch.java)
+also wraps a `long` initializer and handles a nested exception.
+
+```sh
+./gradlew :examples:runHandlers
+./gradlew :examples:runHandlersAgent
+```
+
+## Loops and multiple rules
+
+You can also edit expressions inside [existing loops and handlers](examples/src/main/java/vendor/Flow.java).
 This excerpt from [FlowPatch](examples/src/main/java/io/jflux/examples/FlowPatch.java)
 caps a loop, changes which calls are short-circuited and edits two distinct
 expressions in `score`.
@@ -154,11 +186,14 @@ It selects all matches in the method, including any outside `finally`.
 
 ## Current scope
 
-This is an experimental compiler. Targets can contain nested loops, switches
-and exception handlers. Each selected expression must be a single-entry,
-straight-line sequence that preserves its value type. Edits cannot span
-exception boundaries. Templates describe edits and cannot declare their own
-loops or `try`/`catch` blocks.
+JFlux is experimental. Targets can contain nested loops, switches and
+exception handlers.
+The expression selected by `match` or `local` may cross the start or end
+of a protected region. Each original instruction keeps its own protection.
+Appended operations inherit the protection of the final matched instruction.
+Selections must preserve the value type and cannot cross a branch join or
+allow a jump into the middle. A rejected edit leaves the original bytes
+unchanged. See the [usage guide](docs/usage.md) for the supported forms.
 
 The compiler and agent run on JDK 25. CI exercises offline output on Java 8,
 17, 21 and 25 with and without debug metadata. Test your actual library and

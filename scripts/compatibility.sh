@@ -7,10 +7,11 @@ temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 cli=("$JAVA_HOME/bin/java" -Djava.awt.headless=true -Xverify:all -jar cli/build/libs/cli.jar)
 rules=examples/build/classes/java/main/io/jflux/examples
-[[ -s "$rules/Bonus.class" && -s "$rules/Typed.class" && -s "$rules/FlowPatch.class" && -s cli/build/libs/cli.jar ]] || {
-    echo 'Run ./gradlew build first' >&2
-    exit 1
-}
+[[ -s "$rules/Bonus.class" && -s "$rules/Typed.class" && -s "$rules/FlowPatch.class" &&
+    -s "$rules/HandlerPatch.class" && -s cli/build/libs/cli.jar ]] || {
+        echo 'Run ./gradlew build first' >&2
+        exit 1
+    }
 
 patch_class() {
     local dir=$1 class="vendor/$2.class" rule="$rules/$3.class" hash
@@ -41,17 +42,19 @@ for version in "$@"; do
         dir=$(mktemp -d "$temp/$version.XXXXXX")
         mkdir -p "$dir/patched/vendor" "$dir/check"
         "$JAVA_HOME/bin/javac" -J-Djava.awt.headless=true -proc:none --release "$version" "$debug" \
-            -d "$dir/original" examples/src/main/java/vendor/{Combat,Types,Flow}.java \
-            examples/src/compatibility/java/io/jflux/examples/{Check,TypeCheck,FlowCheck}.java
+            -d "$dir/original" examples/src/main/java/vendor/{Combat,Types,Flow,Handlers}.java \
+            examples/src/compatibility/java/io/jflux/examples/{Check,TypeCheck,FlowCheck,HandlerCheck}.java
         mv "$dir/original/io" "$dir/check/"
         patch_class "$dir" Combat Bonus
         patch_class "$dir" Types Typed
         patch_class "$dir" Flow FlowPatch
+        patch_class "$dir" Handlers HandlerPatch
         echo "Java $version $debug"
         for mode in original patched; do
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.Check "$mode"
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.TypeCheck "$mode"
             "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.FlowCheck "$mode"
+            "${runner[@]}" -cp "$dir/check:$dir/$mode" io.jflux.examples.HandlerCheck "$mode"
         done
     done
 done
