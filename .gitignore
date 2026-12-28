@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+build/
+out/
+.idea/
+.vscode/
+.settings/
+.project
+.classpath
+*.iml
+*.class
+*.log
+.DS_Store
+hs_err_pid*
+replay_pid*

@@ -1,0 +1,63 @@
+# Applying a patch
+
+Build with JDK 25 from the repository root. The examples below use Bash and
+write to a new temporary directory. They keep the original class intact.
+
+```bash
+./gradlew build
+cli=cli/build/libs/cli.jar
+agent=agent/build/libs/agent.jar
+classes=examples/build/classes/java/main
+target="$classes/vendor/Combat.class"
+template="$classes/io/jflux/examples/Bonus.class"
+demo=io.jflux.examples.Demo
+out=$(mktemp -d)
+mkdir -p "$out/vendor"
+expected=$(java -jar "$cli" hash "$target")
+```
+
+For a real project, record the digest of the reviewed input once and pin it in
+your build. Computing a new digest from an unknown input on every run defeats
+the version check. The CLI refuses to overwrite existing output files.
+
+## Write a standalone class
+
+```bash
+java -jar "$cli" apply "$target" "$template" "$out/vendor/Combat.class" \
+    --expect "$expected"
+java -Xverify:all -cp "$out:$classes" "$demo"
+```
+
+The output directory precedes the original classes on the class path. Keep
+the package path intact. For a different target, compile the template against
+`api/build/libs/api.jar` and the target library, then provide both class files
+to the CLI. The compiler operates on individual class files.
+
+## Apply a prepared archive at JVM startup
+
+```bash
+java -jar "$cli" bundle "$target" "$template" "$out/patch.zip" --expect "$expected"
+java -Xverify:all "-javaagent:$agent=$out/patch.zip" -cp "$classes" "$demo"
+```
+
+The archive contains exactly `original.class` and `patched.class`. It includes
+the original bytecode. Treat both the archive and the compiler inputs as trusted
+code. The agent checks that the incoming bytes match the original. This check
+does not authenticate the replacement.
+
+The agent handles the first definition by the system class loader in an
+unnamed module with an identifiable unsigned code source. It skips changed
+classes, signed code, custom loaders and named modules. It does not support
+live reload.
+
+## Embed the compiler
+
+Put `api.jar` and `core.jar` on the tool's class path. The standalone CLI JAR
+also contains these classes. The Java API leaves input version checks to you.
+
+```java
+byte[] result = io.jflux.core.Weaver.apply(originalBytes, templateBytes);
+```
+
+A rejected rule throws an exception. The compiler returns a new byte array
+only after checking all rules and verifying the result.
