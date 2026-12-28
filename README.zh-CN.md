@@ -50,9 +50,9 @@ attack(10) = 27, defend(10) = 23102, reward(12) = 11
 
 ## 多参数和对象
 
-三种标记沿用原来的写法。支持全部八种基本类型、对象和数组。
+支持全部八种基本类型、对象和数组。
 参数类型和顺序与目标重载保持一致。表达式模板返回被修改的值的类型，
-它可以和目标方法的返回类型不同。条件模板返回 `void`。
+它可以和目标方法的返回类型不同。只包含 `when` 的模板方法返回 `void`。
 
 ```java
 @Patch(Types.class)
@@ -84,11 +84,54 @@ final class Typed {
 | --- | --- |
 | `match(expr)` | 修改当前方法里一次表达式求值的结果 |
 | `local(expr)` | 根据赋值表达式定位局部变量，无需写变量名或槽位 |
-| `when(old, replacement)` | 替换一次数值比较、引用或布尔判断 |
+| `when(old, replacement)` | 替换分支或循环条件，支持短路判断 |
+| `index()` | 匹配由 `iinc` 更新且不属于方法参数的 `int` 循环计数器 |
 
 模板方法与目标方法同名。要访问实例时，在静态模板中把目标实例放在第一位。
 只使用实例方法参数时可以直接写实例模板。静态目标使用不带实例参数的静态模板。
 找不到匹配或出现歧义时，转换器会报告错误。
+
+## 循环、异常处理和多条规则
+
+循环和异常处理保留在[原始类](examples/src/main/java/vendor/Flow.java)中。
+下面节选的 [FlowPatch](examples/src/main/java/io/jflux/examples/FlowPatch.java)
+为循环增加上限，改变短路求值时机，并在 `score` 中修改两处不同的表达式。
+
+```java
+@Patch(Flow.class)
+final class FlowPatch {
+    static void sum(int rounds, int cap) {
+        when(index() < rounds, index() < rounds && index() < cap);
+    }
+
+    static int score(Flow self, int rounds, int price, int fee,
+                     boolean open, boolean bypass) {
+        when((open && self.eligible(rounds)) || bypass,
+                !bypass && (open || self.eligible(rounds)));
+        return match(Math.abs(price)) + 2;
+    }
+
+    @Rule("score")
+    int adjustFee(int rounds, int price, int fee,
+                  boolean open, boolean bypass) {
+        return match(Math.max(fee, 0)) * 2;
+    }
+}
+```
+
+一个模板方法可以写多条 `when`，最后可接一条 `return`。
+用 `@Rule("score")` 让另一个模板方法指向同一重载的其他位置。
+所有规则都匹配原始指令，改写范围重叠时会拒绝转换。
+
+完整示例还修改了 `try` 中的计算和 `catch` 中的回退值。
+当 `javac` 为多个退出路径复制 `finally` 代码时，可以用 `@Rule(all = true)`
+让 `match` 或 `local` 覆盖所有副本。该选项也会修改同一方法中
+`finally` 之外的所有匹配位置。
+
+```sh
+./gradlew :examples:runFlow
+./gradlew :examples:runFlowAgent
+```
 
 ## 模块
 
@@ -101,9 +144,9 @@ final class Typed {
 
 ## 目前的边界
 
-这是实验性编译器。每个重载限一条规则。表达式改写要求直线代码，并保留原表达式类型。
-条件支持一次数值比较、引用相等判断、空值检查或布尔参数判断。
-暂不支持循环、异常处理器、switch 和复合布尔逻辑。
+这是实验性编译器。目标方法可以包含嵌套循环、switch 和异常处理器。
+选中的表达式必须是单入口的直线指令片段，改写后保持原类型，且不能跨越异常处理边界。
+模板只描述改动，不能在模板内另写循环或 `try`/`catch` 块。
 
 编译器和 Agent 使用 JDK 25。持续集成在 Java 8、17、21、25 上运行离线改写后的示例，
 同时覆盖保留和移除调试信息的类。请确认新增调用在目标 JVM 上可用。

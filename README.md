@@ -61,7 +61,8 @@ For a mixed-parameter example, run `./gradlew :examples:runTypes` or
 | --- | --- |
 | `match(expr)` | One occurrence of the compiled expression in the named method |
 | `local(expr)` | One expression immediately before a local variable store |
-| `when(old, replacement)` | One forward comparison or boolean test |
+| `when(old, replacement)` | A branch or loop condition, including short-circuit tests |
+| `index()` | A non-parameter `int` loop counter updated by `iinc` |
 
 A template method uses the target method's name. Pass the receiver first in
 a static template to reference the current instance. Use an instance template
@@ -73,7 +74,7 @@ without a receiver. Missing or ambiguous matches stop the transformation.
 The same markers work with all eight Java primitives, references and arrays.
 Keep the parameter types and order of the original overload. The patch returns
 the type of the edited value, even when the enclosing method returns a
-different type. The `when` template returns `void`.
+different type. A template containing only `when` rules returns `void`.
 
 ```java
 @Patch(Types.class)
@@ -97,24 +98,67 @@ The original adds the fee after calling `subtotal`. Only the subtotal is
 scaled. See the [target](examples/src/main/java/vendor/Types.java) and the
 [complete template](examples/src/main/java/io/jflux/examples/Typed.java).
 
+## Loops, exceptions and multiple rules
+
+Keep the loop and exception handling in the [original class](examples/src/main/java/vendor/Flow.java).
+This excerpt from [FlowPatch](examples/src/main/java/io/jflux/examples/FlowPatch.java)
+caps a loop, changes which calls are short-circuited and edits two distinct
+expressions in `score`.
+
+```java
+@Patch(Flow.class)
+final class FlowPatch {
+    static void sum(int rounds, int cap) {
+        when(index() < rounds, index() < rounds && index() < cap);
+    }
+
+    static int score(Flow self, int rounds, int price, int fee,
+                     boolean open, boolean bypass) {
+        when((open && self.eligible(rounds)) || bypass,
+                !bypass && (open || self.eligible(rounds)));
+        return match(Math.abs(price)) + 2;
+    }
+
+    @Rule("score")
+    int adjustFee(int rounds, int price, int fee,
+                  boolean open, boolean bypass) {
+        return match(Math.max(fee, 0)) * 2;
+    }
+}
+```
+
+Put multiple `when` statements before an optional single `return`.
+Use `@Rule("score")` on another template method to edit a separate site
+in the same overload. Rules match the original instructions. Overlaps fail.
+
+The full example also changes a calculation inside `try` and its fallback
+inside `catch`. When `javac` copies a `finally` block to multiple exits,
+`@Rule(all = true)` applies a `match` or `local` edit to every matching site.
+It selects all matches in the method, including any outside `finally`.
+
+```sh
+./gradlew :examples:runFlow
+./gradlew :examples:runFlowAgent
+```
+
 ## Project layout
 
 | Module | Purpose |
 | --- | --- |
-| [api](api) | `@Patch` and the three compile-time markers |
+| [api](api) | `@Patch`, `@Rule` and compile-time markers |
 | [core](core) | `Weaver.apply(originalBytes, templateBytes)` |
 | [cli](cli) | Standalone `cli.jar` with `hash`, `apply` and `bundle` commands |
 | [agent](agent) | Apply a prepared replacement at initial class definition |
-| [examples](examples) | A small target, its patch and executable checks |
+| [examples](examples) | Targets, patch templates and executable checks |
 | [benchmarks](benchmarks) | Optional JMH comparison with hand-edited code and SpongePowered Mixin |
 
 ## Current scope
 
-This is an experimental compiler. Each overload accepts one rule. Expression
-edits require straight-line code and preserve the selected value's type.
-Conditions support a single numeric comparison, reference identity, a null
-check or a boolean parameter. Loops, exception handlers, switches and compound
-conditions are outside this subset.
+This is an experimental compiler. Targets can contain nested loops, switches
+and exception handlers. Each selected expression must be a single-entry,
+straight-line sequence that preserves its value type. Edits cannot span
+exception boundaries. Templates describe edits and cannot declare their own
+loops or `try`/`catch` blocks.
 
 The compiler and agent run on JDK 25. CI exercises offline output on Java 8,
 17, 21 and 25 with and without debug metadata. Test your actual library and

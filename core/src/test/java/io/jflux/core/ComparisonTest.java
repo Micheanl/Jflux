@@ -148,8 +148,22 @@ class ComparisonTest {
     }
 
     @Test
-    void rejectsWrongSlotsDifferentNaNHandlingAndCompoundConditions() {
-        for (var rule : List.of(WrongSlot.class, WrongNaN.class, Compound.class)) {
+    void evaluatesBothPartsOfCompoundReplacement() throws Throwable {
+        byte[] output = Weaver.apply(bytes(Typed.class), bytes(Compound.class));
+        var lookup = MethodHandles.lookup().defineHiddenClass(output, true);
+        var test = lookup.findStatic(lookup.lookupClass(), "narrow",
+                MethodType.methodType(int.class, byte.class, short.class, char.class));
+        for (byte b : new byte[]{-1, 1, 3}) {
+            for (char c : new char[]{0, 2}) {
+                int result = (int) test.invokeExact(b, (short) 1, c);
+                assertEquals(b > 1 && c > 1 ? 1 : -1, result);
+            }
+        }
+    }
+
+    @Test
+    void rejectsWrongSlotsAndDifferentNaNHandling() {
+        for (var rule : List.of(WrongSlot.class, WrongNaN.class)) {
             assertThrows(IllegalArgumentException.class, () -> Weaver.apply(bytes(Typed.class), bytes(rule)));
         }
     }

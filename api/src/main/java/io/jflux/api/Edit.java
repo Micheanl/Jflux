@@ -23,6 +23,8 @@ public final class Edit {
     public static double local(double initializer) { throw marker(); }
     public static <T> T local(T initializer) { throw marker(); }
 
+    public static int index() { throw marker(); }
+
     public static void when(boolean before, boolean after) { throw marker(); }
 
     private static UnsupportedOperationException marker() {

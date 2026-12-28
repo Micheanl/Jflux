@@ -65,3 +65,4 @@ fun example(suffix: String, targetName: String, ruleName: String, entry: String)
 
 example("", "Combat", "Bonus", "Demo")
 example("Types", "Types", "Typed", "TypeDemo")
+example("Flow", "Flow", "FlowPatch", "FlowDemo")

@@ -12,6 +12,8 @@ val edits = sourceSets.create("edits")
 val mixin = sourceSets.create("mixin")
 val quotes = sourceSets.create("quotes")
 val typed = sourceSets.create("typed")
+val batches = sourceSets.create("batches")
+val flow = sourceSets.create("flow")
 val compiler = configurations.create("compiler") { isTransitive = false }
 
 val examples = project(":examples").layout.buildDirectory
@@ -24,8 +26,10 @@ dependencies {
     compiler(project(":cli"))
     add(quotes.compileOnlyConfigurationName, project(":api"))
     add(typed.compileOnlyConfigurationName, quotes.output)
+    add(batches.compileOnlyConfigurationName, project(":api"))
+    add(flow.compileOnlyConfigurationName, batches.output)
     add(jmh.compileOnlyConfigurationName, original)
-    for (suite in listOf(jmh, typed)) {
+    for (suite in listOf(jmh, typed, flow)) {
         add(suite.implementationConfigurationName, "org.openjdk.jmh:jmh-core:1.37")
         add(suite.annotationProcessorConfigurationName, "org.openjdk.jmh:jmh-generator-annprocess:1.37")
     }
@@ -54,29 +58,31 @@ val applyMixin = tasks.register<JavaExec>("applyMixin") {
     args(input.get().asFile, output.get().asFile)
 }
 
-val patchedTypes = layout.buildDirectory.dir("patchedTypes")
-val patchTypes = tasks.register<JavaExec>("patchTypes") {
-    val classes = layout.buildDirectory.dir("classes/java/quotes").get().asFile
-    val input = classes.resolve("vendor/Quote.class")
-    val template = classes.resolve("io/jflux/benchmarks/Pricing.class")
-    val output = patchedTypes.get().file("vendor/Quote.class").asFile
-    dependsOn(quotes.classesTaskName)
-    classpath = compiler
-    mainClass.set("io.jflux.cli.Main")
-    inputs.files(input, template)
-    outputs.file(output)
-    doFirst {
-        val hash = MessageDigest.getInstance("SHA-256").digest(input.readBytes())
-        output.parentFile.mkdirs()
-        Files.deleteIfExists(output.toPath())
-        args("apply", input, template, output, "--expect", HexFormat.of().formatHex(hash))
+fun patchFixture(name: String, fixture: SourceSet, target: String, rules: String): FileCollection {
+    val directory = layout.buildDirectory.dir("patched$name")
+    val task = tasks.register<JavaExec>("patch$name") {
+        val classes = layout.buildDirectory.dir("classes/java/${fixture.name}").get().asFile
+        val input = classes.resolve("vendor/$target.class")
+        val template = classes.resolve("io/jflux/benchmarks/$rules.class")
+        val output = directory.get().file("vendor/$target.class").asFile
+        dependsOn(fixture.classesTaskName)
+        classpath = compiler
+        mainClass.set("io.jflux.cli.Main")
+        inputs.files(input, template)
+        outputs.file(output)
+        doFirst {
+            val hash = MessageDigest.getInstance("SHA-256").digest(input.readBytes())
+            output.parentFile.mkdirs()
+            Files.deleteIfExists(output.toPath())
+            args("apply", input, template, output, "--expect", HexFormat.of().formatHex(hash))
+        }
     }
+    return files(directory).builtBy(task)
 }
 
 val quick = providers.gradleProperty("quick").map { it.toBooleanStrict() }.getOrElse(false)
-fun measurements(suite: SourceSet, variants: Map<String, FileCollection>) = variants.map { (variant, roots) ->
-    val prefix = if (suite == typed) "Types" else ""
-    val directory = if (suite == typed) "types/" else ""
+fun measurements(suite: SourceSet, variants: Map<String, FileCollection>, prefix: String = "") = variants.map { (variant, roots) ->
+    val directory = if (prefix.isEmpty()) "" else "${prefix.lowercase()}/"
     tasks.register<JavaExec>("measure$prefix${variant.replaceFirstChar { it.uppercase() }}") {
         group = "benchmark"
         val report = layout.buildDirectory.file("reports/jmh/$directory$variant.json").get().asFile
@@ -106,8 +112,14 @@ val runs = measurements(jmh, mapOf(
 val typeRuns = measurements(typed, mapOf(
     "original" to quotes.output,
     "manual" to manual.output,
-    "jflux" to files(patchedTypes).builtBy(patchTypes)
-))
+    "jflux" to patchFixture("Types", quotes, "Quote", "Pricing")
+), "Types")
+
+val flowRuns = measurements(flow, mapOf(
+    "original" to batches.output,
+    "manual" to manual.output,
+    "jflux" to patchFixture("Flow", batches, "Batch", "BatchRules")
+), "Flow")
 
 tasks.register("compare") {
     group = "benchmark"
@@ -119,6 +131,12 @@ tasks.register("compareTypes") {
     group = "benchmark"
     description = "Compare numeric and String edits with original and hand-edited code."
     dependsOn(typeRuns)
+}
+
+tasks.register("compareFlow") {
+    group = "benchmark"
+    description = "Compare two edits in a short-circuit guard and a loop with an exception handler."
+    dependsOn(flowRuns)
 }
 
 tasks.jar {

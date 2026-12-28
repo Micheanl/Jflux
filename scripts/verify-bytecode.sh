@@ -19,3 +19,4 @@ verify_method_bodies() {
 
 verify_method_bodies Combat examples/build/patched
 verify_method_bodies Quote benchmarks/build/patchedTypes
+verify_method_bodies Batch benchmarks/build/patchedFlow

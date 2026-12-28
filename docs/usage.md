@@ -56,6 +56,39 @@ On Java 8 use `String.concat` with non-null strings. JFlux rejects
 `invokedynamic` string concatenation when targeting pre-Java 9 class files.
 Templates cannot introduce dependencies on their own helper classes.
 
+## Patching control flow
+
+Keep the original loops, handlers and switch statements in the target.
+Use one or more `when` statements followed by an optional expression edit.
+For example, [BatchRules](../benchmarks/src/batches/java/io/jflux/benchmarks/BatchRules.java)
+changes a guard and a calculation inside the protected loop body.
+
+```java
+static int run(int count, int limit, boolean enabled) {
+    when(enabled && count > 0, enabled && count >= 2 && limit > 0);
+    return match(Math.abs(limit)) + 3;
+}
+```
+
+Write the complete guard in evaluation order. JFlux matches the compiled
+comparisons and jump destinations. Reordering equivalent predicates can
+change which calls run. `&&`, `||` and `!` preserve Java's short-circuit
+behavior. Use `index()` in the original pattern to bind a local integer
+updated by `iinc` inside a backward jump. Reuse it in that rule's
+replacement. Multiple identical loop guards are ambiguous.
+
+Use `@Rule("run")` to give a second template method a different Java name.
+Every rule matches the same original method. Edits are checked for overlap
+and then applied in instruction order. No caller has to pick a priority.
+
+When an expression is the last operation protected by a `try`, its added
+instructions are emitted before the end of the protected range. The same
+handlers therefore cover the edit. A rule may also target code in an
+existing `catch` or `finally`. To patch duplicated cleanup, use
+`@Rule(all = true)` on a separate `match` or `local` rule. This requires
+at least one match and includes all identical sites in that overload.
+It does not filter by source-level block. See the [full example](../examples/src/main/java/io/jflux/examples/FlowPatch.java).
+
 ## Apply a prepared archive at JVM startup
 
 ```bash

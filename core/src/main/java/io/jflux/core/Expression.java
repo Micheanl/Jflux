@@ -4,7 +4,6 @@ import java.lang.classfile.Instruction;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.TypeKind;
 import java.lang.classfile.instruction.ArrayLoadInstruction;
-import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.ConvertInstruction;
 import java.lang.classfile.instruction.FieldInstruction;
@@ -24,7 +23,7 @@ import static io.jflux.core.Weaver.require;
 import static java.lang.constant.ConstantDescs.*;
 
 record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, int majorVersion) {
-    Change plan(List<Instruction> source, List<Instruction> template, int marker, boolean local) {
+    List<Change> plan(Body source, List<Instruction> template, int marker, boolean local, boolean all) {
         var signature = ((InvokeInstruction) template.get(marker)).typeSymbol();
         var pattern = template.subList(0, marker);
         require(pattern.stream().anyMatch(op -> op instanceof LoadInstruction || op instanceof InvokeInstruction
@@ -46,8 +45,18 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         }
         var result = evaluate(tail, value);
         require(value.equals(result), "Cannot change " + value.displayName() + " to " + result.displayName());
-        int site = locate(source, pattern, local, kind(value));
-        return new Change(site, site, tail);
+        var sites = new ArrayList<Change>();
+        for (int i = pattern.size(); i < source.ops.size(); i++) {
+            if (local && !(source.ops.get(i) instanceof StoreInstruction store && store.typeKind() == kind(value))) continue;
+            var counter = new Counter();
+            int start = i - pattern.size();
+            if (!matches(pattern, source, start, counter)) continue;
+            require(source.singleEntry(start, local ? i + 1 : i), "Expression crosses a control-flow or exception boundary");
+            var extra = tail.stream().map(counter::substitute).toList();
+            sites.add(new Change(start, i, true, out -> extra.forEach(out::with)));
+        }
+        require(sites.size() == 1 || (all && !sites.isEmpty()), "Expected 1 site, found " + sites.size());
+        return sites;
     }
 
     private static boolean negation(List<Instruction> tail) {
@@ -59,27 +68,13 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
         return TypeKind.from(type).asLoadable();
     }
 
-    private static int locate(List<Instruction> source, List<Instruction> pattern, boolean local, TypeKind kind) {
-        int site = -1;
-        int count = 0;
-        for (int i = 0; i < source.size(); i++) {
-            var op = source.get(i);
-            require(!(op instanceof BranchInstruction), "Expected straight-line code");
-            if (local && !(op instanceof StoreInstruction store && store.typeKind() == kind)) continue;
-            if (i >= pattern.size() && matches(pattern, source, i - pattern.size())) {
-                site = i;
-                count++;
-            }
-        }
-        require(count == 1, "Expected 1 site, found " + count);
-        return site;
-    }
-
-    private static boolean matches(List<Instruction> pattern, List<Instruction> source, int start) {
+    static boolean matches(List<Instruction> pattern, Body source, int start, Counter counter) {
         for (int i = 0; i < pattern.size(); i++) {
             var a = pattern.get(i);
-            var b = source.get(start + i);
-            if (a instanceof ConstantInstruction c) {
+            var b = source.ops.get(start + i);
+            if (Counter.isIndex(a)) {
+                if (!counter.bind(source, start + i)) return false;
+            } else if (a instanceof ConstantInstruction c) {
                 if (!(b instanceof ConstantInstruction d) || !c.constantValue().equals(d.constantValue())) return false;
             } else if (a instanceof LoadInstruction load) {
                 if (!(b instanceof LoadInstruction other) || load.slot() != other.slot()
@@ -98,71 +93,89 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
     }
 
     private ClassDesc evaluate(List<Instruction> ops, ClassDesc initial) {
-        var stack = new ArrayList<ClassDesc>();
-        if (initial != null) stack.add(initial);
-        for (var op : ops) {
-            ClassDesc type = switch (op) {
-                case LoadInstruction load -> {
-                    var parameter = parameters.get(load.slot());
-                    require(parameter != null && kind(parameter) == load.typeKind(), "Expected a method parameter");
-                    yield parameter;
-                }
-                case ConstantInstruction c -> switch (c.constantValue()) {
-                    case Integer i -> CD_int;
-                    case Long l -> CD_long;
-                    case Float f -> CD_float;
-                    case Double d -> CD_double;
-                    case String s -> CD_String;
-                    default -> throw new IllegalArgumentException("Unsupported constant");
-                };
-                case ConvertInstruction conversion -> {
-                    pop(stack, 1);
-                    yield conversion.toType().upperBound();
-                }
-                case FieldInstruction field -> {
-                    checkReference(field.owner().asSymbol());
-                    checkReference(field.typeSymbol());
-                    require(op.opcode() == Opcode.GETSTATIC || op.opcode() == Opcode.GETFIELD, "Unexpected field write");
-                    if (op.opcode() == Opcode.GETFIELD) pop(stack, 1);
-                    yield field.typeSymbol();
-                }
-                case InvokeInstruction call -> {
-                    checkReference(call.owner().asSymbol());
-                    call.typeSymbol().parameterList().forEach(this::checkReference);
-                    checkReference(call.typeSymbol().returnType());
-                    require(call.opcode() != Opcode.INVOKESPECIAL, "Special calls are unsupported");
-                    pop(stack, call.typeSymbol().parameterCount() + (call.opcode() == Opcode.INVOKESTATIC ? 0 : 1));
-                    yield call.typeSymbol().returnType();
-                }
-                case InvokeDynamicInstruction dynamic -> {
-                    var factory = dynamic.bootstrapMethod();
-                    require(initial != null && majorVersion >= 53
-                            && factory.owner().equals(ClassDesc.of("java.lang.invoke.StringConcatFactory"))
-                            && dynamic.typeSymbol().returnType().equals(CD_String),
-                            "Only Java 9+ string concatenation is supported here");
-                    pop(stack, dynamic.typeSymbol().parameterCount());
-                    yield CD_String;
-                }
-                case TypeCheckInstruction cast -> {
-                    require(cast.opcode() == Opcode.CHECKCAST, "Expected a reference cast");
-                    checkReference(cast.type().asSymbol());
-                    pop(stack, 1);
-                    yield cast.type().asSymbol();
-                }
-                case ArrayLoadInstruction load -> {
-                    pop(stack, 1);
-                    ClassDesc array = pop(stack, 1);
-                    require(array.isArray(), "Expected an array parameter");
-                    yield array.componentType();
-                }
-                case OperatorInstruction operator -> operator(stack, operator);
-                default -> throw new IllegalArgumentException("Unsupported expression: " + op.opcode());
-            };
-            require(!type.equals(CD_void), "Expected an expression value");
-            stack.add(type);
-        }
+        var stack = operands(ops, initial);
         require(stack.size() == 1, "The marker must select one complete expression");
         return stack.getFirst();
+    }
+
+    List<ClassDesc> operands(List<Instruction> ops, ClassDesc initial) {
+        var stack = new ArrayList<ClassDesc>();
+        if (initial != null) stack.add(initial);
+        for (var op : ops) step(stack, op, initial != null);
+        return stack;
+    }
+
+    int booleanEnd(List<Instruction> ops, int start, int limit) {
+        var stack = new ArrayList<ClassDesc>();
+        int end = -1;
+        for (int i = start; i < limit && ops.get(i).opcode().kind() != Opcode.Kind.BRANCH; i++) {
+            step(stack, ops.get(i), false);
+            if (stack.size() == 1 && stack.getFirst().equals(CD_boolean)) end = i + 1;
+        }
+        require(end > start && end < limit, "Expected two boolean arguments to when");
+        return end;
+    }
+
+    private void step(List<ClassDesc> stack, Instruction op, boolean replacement) {
+        ClassDesc type = switch (op) {
+            case LoadInstruction load -> {
+                var parameter = parameters.get(load.slot());
+                require(parameter != null && kind(parameter) == load.typeKind(), "Expected a method parameter");
+                yield parameter;
+            }
+            case ConstantInstruction c -> switch (c.constantValue()) {
+                case Integer i -> CD_int;
+                case Long l -> CD_long;
+                case Float f -> CD_float;
+                case Double d -> CD_double;
+                case String s -> CD_String;
+                default -> throw new IllegalArgumentException("Unsupported constant");
+            };
+            case ConvertInstruction conversion -> {
+                pop(stack, 1);
+                yield conversion.toType().upperBound();
+            }
+            case FieldInstruction field -> {
+                checkReference(field.owner().asSymbol());
+                checkReference(field.typeSymbol());
+                require(op.opcode() == Opcode.GETSTATIC || op.opcode() == Opcode.GETFIELD, "Unexpected field write");
+                if (op.opcode() == Opcode.GETFIELD) pop(stack, 1);
+                yield field.typeSymbol();
+            }
+            case InvokeInstruction call -> {
+                if (Counter.isIndex(call)) yield CD_int;
+                checkReference(call.owner().asSymbol());
+                call.typeSymbol().parameterList().forEach(this::checkReference);
+                checkReference(call.typeSymbol().returnType());
+                require(call.opcode() != Opcode.INVOKESPECIAL, "Special calls are unsupported");
+                pop(stack, call.typeSymbol().parameterCount() + (call.opcode() == Opcode.INVOKESTATIC ? 0 : 1));
+                yield call.typeSymbol().returnType();
+            }
+            case InvokeDynamicInstruction dynamic -> {
+                var factory = dynamic.bootstrapMethod();
+                require(replacement && majorVersion >= 53
+                        && factory.owner().equals(ClassDesc.of("java.lang.invoke.StringConcatFactory"))
+                        && dynamic.typeSymbol().returnType().equals(CD_String),
+                        "Only Java 9+ string concatenation is supported here");
+                pop(stack, dynamic.typeSymbol().parameterCount());
+                yield CD_String;
+            }
+            case TypeCheckInstruction cast -> {
+                checkReference(cast.type().asSymbol());
+                pop(stack, 1);
+                yield cast.opcode() == Opcode.INSTANCEOF ? CD_boolean : cast.type().asSymbol();
+            }
+            case ArrayLoadInstruction load -> {
+                pop(stack, 1);
+                ClassDesc array = pop(stack, 1);
+                require(array.isArray(), "Expected an array parameter");
+                yield array.componentType();
+            }
+            case OperatorInstruction operator -> operator(stack, operator);
+            default -> throw new IllegalArgumentException("Unsupported expression: " + op.opcode());
+        };
+        require(!type.equals(CD_void), "Expected an expression value");
+        stack.add(type);
     }
 
     private void checkReference(ClassDesc type) {
@@ -176,13 +189,17 @@ record Expression(Map<Integer, ClassDesc> parameters, ClassDesc templateClass, i
 
     private static ClassDesc pop(List<ClassDesc> stack, int count) {
         require(stack.size() >= count, "Incomplete expression");
-        ClassDesc first = count == 0 ? null : stack.get(stack.size() - count);
-        stack.subList(stack.size() - count, stack.size()).clear();
+        ClassDesc first = null;
+        for (int i = 0; i < count; i++) first = stack.removeLast();
         return first;
     }
 
     private static ClassDesc operator(List<ClassDesc> stack, OperatorInstruction operator) {
         return switch (operator.opcode()) {
+            case LCMP, FCMPL, FCMPG, DCMPL, DCMPG -> {
+                pop(stack, 2);
+                yield CD_int;
+            }
             case ARRAYLENGTH -> {
                 pop(stack, 1);
                 yield CD_int;

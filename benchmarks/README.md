@@ -1,5 +1,50 @@
 # JFlux benchmarks
 
+## Loops, short-circuit guards and exception handlers
+
+Run from the project root with JDK 25. Add `-Pquick=true` for a smoke test.
+
+```sh
+./gradlew :benchmarks:compareFlow
+```
+
+[BatchRules](src/batches/java/io/jflux/benchmarks/BatchRules.java) applies
+two edits to [Batch.run](src/batches/java/vendor/Batch.java). The first
+changes a short-circuit guard. The second adds three to a numerator inside
+a protected loop body. Some iterations skip the division via `continue`.
+A zero divisor takes the exception handler.
+
+Each fork checks all 4,096 seeded inputs against an independent calculation
+that explicitly tests for zero and sums in reverse order. The timed method
+reads the next input and calls `run` once. Compare JFlux against the
+[hand edit](src/manual/java/vendor/Batch.java) because the changed guard
+affects how much work the loop executes. Exception costs may vary as the
+JVM warms up.
+
+The full run uses one thread, three forks per variant, four warmup iterations
+and five measurement iterations of 300 ms each. Results are in
+`benchmarks/build/reports/jmh/flow/{original,manual,jflux}.json`.
+To inspect the generated branches and exception ranges without timing,
+run `./gradlew :benchmarks:patchFlow :benchmarks:compileManualJava` and compare
+the `javap -c` output for `vendor/Batch.class` under
+`benchmarks/build/patchedFlow/` and `benchmarks/build/classes/java/manual/`.
+
+### Local control-flow measurements
+
+Two full runs of `taskset -c 8,10 ./gradlew --no-daemon :benchmarks:compareFlow`
+on OpenJDK 25.0.2, Linux x86-64, Ryzen 9 7945HX. Times are JMH means
+in ns/op. The range spans six individual fork means.
+
+| Implementation | Run 1 | Run 2 | Fork range | Bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 10.483 | 10.596 | 10.214–11.117 | <0.001 |
+| Hand edit | 9.287 | 9.559 | 9.239–10.023 | <0.001 |
+| JFlux | 9.332 | 9.686 | 9.217–9.827 | <0.001 |
+
+The two equivalent implementations have identical instructions and exception
+ranges after resolving constant pool indices. The timing differences fall
+within the observed variation. This measures warmed-up calls only.
+
 ## Multiple arguments and reference types
 
 Run from the project root with JDK 25. Add `-Pquick=true` for a smoke test.
@@ -26,7 +71,8 @@ same check as CI. It ignores constant pool indices and keeps the symbolic
 names printed by `javap`.
 
 ```bash
-./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:compileManualJava
+./gradlew :examples:patch :benchmarks:patchTypes :benchmarks:patchFlow \
+    :benchmarks:compileManualJava
 bash scripts/verify-bytecode.sh
 ```
 

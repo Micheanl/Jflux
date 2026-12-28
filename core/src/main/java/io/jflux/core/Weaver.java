@@ -2,30 +2,25 @@ package io.jflux.core;
 
 import io.jflux.api.Edit;
 import io.jflux.api.Patch;
+import io.jflux.api.Rule;
 
 import java.lang.classfile.AnnotationValue;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
-import java.lang.classfile.Instruction;
-import java.lang.classfile.Label;
+import java.lang.classfile.CodeTransform;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.Opcode;
 import java.lang.classfile.TypeKind;
-import java.lang.classfile.instruction.BranchInstruction;
 import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
-import java.lang.classfile.instruction.LabelTarget;
-import java.lang.classfile.instruction.LookupSwitchInstruction;
 import java.lang.classfile.instruction.StoreInstruction;
-import java.lang.classfile.instruction.TableSwitchInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.AccessFlag;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -40,6 +35,26 @@ public final class Weaver {
         }
     }
 
+    private record RuleMethod(MethodModel method, String name, boolean all) {
+        static RuleMethod read(MethodModel method) {
+            String name = method.methodName().stringValue();
+            boolean all = false;
+            var annotations = method.findAttribute(Attributes.runtimeInvisibleAnnotations());
+            if (annotations.isPresent()) {
+                for (var annotation : annotations.get().annotations()) {
+                    if (!annotation.className().equalsString(Rule.class.descriptorString())) continue;
+                    for (var entry : annotation.elements()) {
+                        if (entry.value() instanceof AnnotationValue.OfString alias && !alias.stringValue().isEmpty()) {
+                            name = alias.stringValue();
+                        }
+                        if (entry.value() instanceof AnnotationValue.OfBoolean flag) all = flag.booleanValue();
+                    }
+                }
+            }
+            return new RuleMethod(method, name, all);
+        }
+    }
+
     public static byte[] apply(byte[] original, byte[] patch) {
         var file = ClassFile.of();
         var target = file.parse(original);
@@ -49,7 +64,7 @@ public final class Weaver {
             if (element instanceof MethodModel method) {
                 var change = changes.get(Signature.of(method));
                 if (change != null) {
-                    builder.transformMethod(method, MethodTransform.transformingCode(change.transform()));
+                    builder.transformMethod(method, MethodTransform.transformingCode(change));
                     return;
                 }
             }
@@ -64,7 +79,7 @@ public final class Weaver {
         return output;
     }
 
-    private static Map<Signature, Change> plan(ClassModel target, ClassModel rules) {
+    private static Map<Signature, CodeTransform> plan(ClassModel target, ClassModel rules) {
         var owner = target.thisClass().asSymbol();
         boolean matches = rules.findAttribute(Attributes.runtimeInvisibleAnnotations()).stream()
                 .flatMap(attribute -> attribute.annotations().stream())
@@ -81,23 +96,30 @@ public final class Weaver {
                 methods.computeIfAbsent(method.methodName().stringValue(), unused -> new ArrayList<>()).add(method);
             }
         }
-        var changes = new HashMap<Signature, Change>();
+        var grouped = new HashMap<Signature, List<RuleMethod>>();
         for (var rule : rules.methods()) {
-            String name = rule.methodName().stringValue();
-            if (name.equals("<init>")) continue;
-            require(!name.equals("<clinit>"), "Static initializers in templates are unsupported");
+            if (rule.methodName().equalsString("<init>")) continue;
+            require(!rule.methodName().equalsString("<clinit>"), "Static initializers in templates are unsupported");
+            var definition = RuleMethod.read(rule);
+            String name = definition.name;
+            require(!name.startsWith("<"), "Cannot patch initializers");
             var candidates = methods.getOrDefault(name, List.of()).stream()
                     .filter(method -> matchesParameters(owner, method, rule)).toList();
             String signature = name + rule.methodType().stringValue();
             require(!candidates.isEmpty(), "Missing target for " + signature);
             require(candidates.size() == 1, "Ambiguous target for " + signature);
-            var method = candidates.getFirst();
+            var key = Signature.of(candidates.getFirst());
+            grouped.computeIfAbsent(key, unused -> new ArrayList<>()).add(definition);
+        }
+        var changes = new HashMap<Signature, CodeTransform>();
+        for (var method : target.methods()) {
             var key = Signature.of(method);
-            require(!changes.containsKey(key), "Conflicting rules for " + signature);
+            var templates = grouped.get(key);
+            if (templates == null) continue;
             try {
-                changes.put(key, change(target, method, rule));
+                changes.put(key, transform(target, method, templates));
             } catch (IllegalArgumentException ex) {
-                throw new IllegalArgumentException(name + key.type.descriptorString() + ": " + ex.getMessage(), ex);
+                throw new IllegalArgumentException(key.name + key.type.descriptorString() + ": " + ex.getMessage(), ex);
             }
         }
         require(!changes.isEmpty(), "Empty patch");
@@ -114,7 +136,7 @@ public final class Weaver {
         return expected.parameterList().equals(rule.methodTypeSymbol().parameterList());
     }
 
-    private static Change change(ClassModel target, MethodModel method, MethodModel rule) {
+    private static CodeTransform transform(ClassModel target, MethodModel method, List<RuleMethod> rules) {
         var parameters = new HashMap<Integer, ClassDesc>();
         int next = 0;
         if (!method.flags().has(AccessFlag.STATIC)) parameters.put(next++, target.thisClass().asSymbol());
@@ -122,39 +144,42 @@ public final class Weaver {
             parameters.put(next, type);
             next += TypeKind.from(type).slotSize();
         }
-        var source = instructions(method, next);
-        var template = instructions(rule, next);
-        for (int i = 0; i < template.size(); i++) {
-            if (!(template.get(i) instanceof InvokeInstruction call)
+        var source = new Body(method);
+        var edits = new ArrayList<Change>();
+        for (var rule : rules) {
+            var expression = new Expression(parameters, rule.method.parent().orElseThrow().thisClass().asSymbol(),
+                    target.majorVersion());
+            planRule(source, rule.method, expression, edits, rule.all);
+        }
+        return Change.combine(edits);
+    }
+
+    private static void planRule(Body source, MethodModel rule, Expression expression, List<Change> edits, boolean all) {
+        var template = new Body(rule);
+        require(rule.code().orElseThrow().exceptionHandlers().isEmpty(), "Handlers belong in the target method");
+        int start = 0;
+        for (int i = 0; i < template.ops.size(); i++) {
+            var op = template.ops.get(i);
+            require(!(op instanceof StoreInstruction || op instanceof IncrementInstruction),
+                    "Assignments inside templates are unsupported");
+            if (Counter.isIndex(op)) continue;
+            if (!(op instanceof InvokeInstruction call)
                     || call.opcode() != Opcode.INVOKESTATIC || !call.owner().matches(MARKERS)) continue;
             String name = call.name().stringValue();
             if (name.equals("when") && call.type().equalsString("(ZZ)V")) {
-                return Comparison.plan(source, template, i, parameters);
+                require(!all, "all=true only applies to match or local");
+                edits.add(Comparison.plan(source, template, start, i, expression));
+                start = i + 1;
+            } else if (name.equals("match") || name.equals("local")) {
+                var rest = template.ops.subList(start, template.ops.size());
+                edits.addAll(expression.plan(source, rest, i - start, name.equals("local"), all));
+                return;
+            } else {
+                throw new IllegalArgumentException("Unsupported marker " + name);
             }
-            require(name.equals("match") || name.equals("local"), "Unsupported edit marker");
-            var expression = new Expression(parameters, rule.parent().orElseThrow().thisClass().asSymbol(),
-                    target.majorVersion());
-            return expression.plan(source, template, i, name.equals("local"));
         }
-        throw new IllegalArgumentException("Missing match, local or when");
-    }
-
-    private static List<Instruction> instructions(MethodModel method, int firstLocal) {
-        var body = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
-        require(body.exceptionHandlers().isEmpty(), "Exception handlers are unsupported");
-        var seen = new HashSet<Label>();
-        var ops = new ArrayList<Instruction>();
-        for (var element : body) {
-            if (element instanceof LabelTarget binding) seen.add(binding.label());
-            if (!(element instanceof Instruction op)) continue;
-            if (op instanceof BranchInstruction jump) require(!seen.contains(jump.target()), "Unsupported back edge");
-            if (op instanceof StoreInstruction store) require(store.slot() >= firstLocal, "Parameter reassigned");
-            if (op instanceof IncrementInstruction inc) require(inc.slot() >= firstLocal, "Parameter modified");
-            require(!(op instanceof LookupSwitchInstruction || op instanceof TableSwitchInstruction),
-                    "Switch expressions are unsupported");
-            ops.add(op);
-        }
-        return ops;
+        require(start > 0 && start + 1 == template.ops.size() && template.ops.get(start).opcode() == Opcode.RETURN,
+                "Expected when statements or a final match/local expression");
     }
 
     static void require(boolean condition, String reason) {

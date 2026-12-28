@@ -103,8 +103,8 @@ class WeaverTest {
     }
 
     @Test
-    void rejectsLoopBackEdges() {
-        reject(Loop.class, "back edge");
+    void rejectsInvertedLoopPredicate() {
+        reject(Loop.class, "No matching condition");
     }
 
     @Test

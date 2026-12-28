@@ -1,0 +1,93 @@
+package io.jflux.core;
+
+import java.lang.classfile.Instruction;
+import java.lang.classfile.Label;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.TypeKind;
+import java.lang.classfile.instruction.BranchInstruction;
+import java.lang.classfile.instruction.IncrementInstruction;
+import java.lang.classfile.instruction.LabelTarget;
+import java.lang.classfile.instruction.LookupSwitchInstruction;
+import java.lang.classfile.instruction.TableSwitchInstruction;
+import java.lang.reflect.AccessFlag;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+final class Body {
+    final List<Instruction> ops = new ArrayList<>();
+    private final Map<Label, Integer> positions = new HashMap<>();
+    private final Map<Integer, List<Integer>> incoming = new HashMap<>();
+
+    private final Map<Integer, List<Integer>> increments = new HashMap<>();
+
+    Body(MethodModel method) {
+        int firstLocal = method.methodTypeSymbol().parameterList().stream()
+                .mapToInt(t -> TypeKind.from(t).slotSize()).sum()
+                + (method.flags().has(AccessFlag.STATIC) ? 0 : 1);
+        var code = method.code().orElseThrow(() -> new IllegalArgumentException("Missing method body"));
+        for (var element : code) {
+            if (element instanceof LabelTarget binding) positions.put(binding.label(), ops.size());
+            if (element instanceof Instruction op) ops.add(op);
+        }
+        for (int i = 0; i < ops.size(); i++) {
+            int from = i;
+            switch (ops.get(i)) {
+                case BranchInstruction branch -> edge(from, branch.target());
+                case IncrementInstruction inc -> {
+                    if (inc.slot() >= firstLocal && inc.constant() != 0) {
+                        increments.computeIfAbsent(inc.slot(), unused -> new ArrayList<>()).add(i);
+                    }
+                }
+                case LookupSwitchInstruction table -> {
+                    edge(from, table.defaultTarget());
+                    table.cases().forEach(c -> edge(from, c.target()));
+                }
+                case TableSwitchInstruction table -> {
+                    edge(from, table.defaultTarget());
+                    table.cases().forEach(c -> edge(from, c.target()));
+                }
+                default -> {}
+            }
+        }
+        for (var handler : code.exceptionHandlers()) {
+            edge(-1, handler.tryStart());
+            edge(-1, handler.tryEnd());
+            edge(-1, handler.handler());
+        }
+    }
+
+    private void edge(int from, Label target) {
+        incoming.computeIfAbsent(position(target), unused -> new ArrayList<>()).add(from);
+    }
+
+    int position(Label label) {
+        return positions.get(label);
+    }
+
+    boolean isCounter(int slot, int position) {
+        var updates = increments.get(slot);
+        if (updates == null) return false;
+        for (var entry : incoming.entrySet()) {
+            int head = entry.getKey();
+            if (head > position) continue;
+            for (int tail : entry.getValue()) {
+                if (tail < position || !(ops.get(tail) instanceof BranchInstruction)) continue;
+                for (int update : updates) {
+                    if (head <= update && update <= tail) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    boolean singleEntry(int start, int end) {
+        for (int i = start + 1; i < end; i++) {
+            for (int from : incoming.getOrDefault(i, List.of())) {
+                if (from < start || from >= end) return false;
+            }
+        }
+        return true;
+    }
+}
