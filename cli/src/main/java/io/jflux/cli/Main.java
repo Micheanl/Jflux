@@ -1,5 +1,6 @@
 package io.jflux.cli;
 
+import io.jflux.core.Constants;
 import io.jflux.core.Weaver;
 
 import java.io.IOException;
@@ -12,18 +13,19 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 public final class Main {
     private static final String USAGE = """
             Usage: java -jar cli.jar <command>
-              hash   <original.class>
-              apply  <original.class> <template.class> <output.class> --expect <sha256>
-              bundle <original.class> <template.class> <patch.zip>    --expect <sha256>
-              hash   <class-dir>
-              apply  <class-dir> <constants.class> <output-dir> --expect <sha256> [--sources <source-dir>]
-              bundle <class-dir> <constants.class> <patch.zip>  --expect <sha256> [--sources <source-dir>]
+              hash   <input>
+              scan   <input.jar|class-dir> <constants.class>
+              apply  <input> <template.class> <output>    --expect <sha256> [--sources <source-dir>]
+              bundle <input> <template.class> <patch.zip> --expect <sha256> [--sources <source-dir>]
+              Use --uses <review.txt> instead of --expect for reviewed constant sites.
+              Input may be a class file, a class directory or a JAR.
             """;
 
     private Main() {}
@@ -44,35 +46,54 @@ public final class Main {
                 out.println(Files.isDirectory(input) ? Batch.read(input).digest() : hash(Files.readAllBytes(input)));
                 return 0;
             }
+            boolean scan = args.length == 3 && args[0].equals("scan");
+            boolean reviewed = args.length == 6 && args[4].equals("--uses");
             boolean sources = args.length == 8 && args[6].equals("--sources");
-            if ((args.length != 6 && !sources) || !(args[0].equals("apply") || args[0].equals("bundle"))
-                    || !args[4].equals("--expect")) {
+            if (!scan && ((args.length != 6 && !sources) || !(args[0].equals("apply") || args[0].equals("bundle"))
+                    || !(reviewed || args[4].equals("--expect")))) {
                 err.print(USAGE);
                 return 2;
             }
-            if (!args[5].matches("[0-9a-fA-F]{64}")) {
+            if (!scan && !reviewed && !args[5].matches("[0-9a-fA-F]{64}")) {
                 err.println("Expected a 64-digit hexadecimal SHA-256 digest");
                 return 2;
             }
             var input = Path.of(args[1]);
-            if (Files.isDirectory(input)) {
-                var batch = Batch.read(input);
-                if (!batch.digest().equalsIgnoreCase(args[5])) {
-                    err.println("SHA-256 mismatch for " + input);
-                    return 1;
-                }
-                batch.write(Path.of(args[3]), Files.readAllBytes(Path.of(args[2])),
-                        args[0].equals("bundle"), sources ? Path.of(args[7]) : null);
-                return 0;
-            }
-            if (sources) throw new IllegalArgumentException("--sources requires a class directory");
-            byte[] original = Files.readAllBytes(input);
-            if (!hash(original).equalsIgnoreCase(args[5])) {
-                err.println("SHA-256 mismatch for " + args[1]);
+            boolean directory = Files.isDirectory(input);
+            var batch = directory ? Batch.read(input) : null;
+            byte[] data = directory ? null : Files.readAllBytes(input);
+            var digest = directory ? batch.digest() : hash(data);
+            if (!scan && !reviewed && !digest.equalsIgnoreCase(args[5])) {
+                err.println("SHA-256 mismatch for " + input);
                 return 1;
             }
-            byte[] patched = Weaver.apply(original, Files.readAllBytes(Path.of(args[2])));
-            write(Path.of(args[3]), original, patched, args[0].equals("bundle"));
+            var template = Files.readAllBytes(Path.of(args[2]));
+            var review = scan || reviewed ? new Review(digest, hash(template)) : null;
+            var selected = reviewed ? review.read(Path.of(args[5])) : null;
+            boolean archive = !directory && input.toString().toLowerCase(Locale.ROOT).endsWith(".jar");
+            if (!directory && !archive) {
+                if (scan || reviewed || sources) throw new IllegalArgumentException("Expected a JAR or class directory");
+                write(Path.of(args[3]), data, Weaver.apply(data, template), args[0].equals("bundle"));
+                return 0;
+            }
+            try (var jar = archive ? JarArchive.read(data) : null) {
+                if (jar != null) batch = new Batch(jar.classes());
+                var classes = batch.classes();
+                if (scan) {
+                    review.print(out, Constants.scan(classes, template));
+                    return 0;
+                }
+                var result = reviewed ? Constants.apply(classes, template, selected)
+                        : sources ? Constants.rebuild(classes, template, Path.of(args[7]))
+                        : Weaver.applyAll(classes, template);
+                var output = Path.of(args[3]);
+                boolean bundle = args[0].equals("bundle");
+                if (jar != null && !bundle) jar.write(output, result);
+                else {
+                    if (jar != null) jar.validate(result);
+                    batch.write(output, result, bundle);
+                }
+            }
             return 0;
         } catch (FileAlreadyExistsException e) {
             err.println("Refusing to overwrite " + e.getFile());

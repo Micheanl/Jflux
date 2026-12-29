@@ -31,7 +31,54 @@ java -Xverify:all -cp "$out:$classes" "$demo"
 The output directory precedes the original classes on the class path. Keep
 the package path intact. For a different target, compile the template against
 `api/build/libs/api.jar` and the target library, then provide both class files
-to the CLI. The compiler operates on individual class files.
+to the CLI.
+
+## Patch a third-party JAR
+
+Use the setup at the top of this page. This example makes an executable
+JAR with the original class and a caller that checks the edited behavior.
+For an existing library, compile your template with that library and
+`api.jar` on the class path. Keep the original archive and pin its hash.
+
+```bash
+jar cfe "$out/input.jar" "$demo" -C "$classes" vendor/Combat.class \
+    -C "$classes" io/jflux/examples/Demo.class
+digest=$(java -jar "$cli" hash "$out/input.jar")
+java -jar "$cli" apply "$out/input.jar" "$template" "$out/fixed.jar" \
+    --expect "$digest"
+java -Xverify:all -jar "$out/fixed.jar"
+```
+
+The template names the target with `@Patch`. The CLI accepts a JAR for
+ordinary edits, `@Inlined` constants, reviewed scans and `--sources` rebuilds.
+The JAR digest covers the entire input file. Output is staged next to the
+destination and published under a new name. The CLI reads a private copy
+of the pinned bytes. Keep enough temporary space for a copy of the input
+and enough memory for the archive bytes and decompressed class files.
+
+The manifest, main class, service files, resources and entry order stay
+in place. Compression can change the physical ZIP representation.
+Application classes under `BOOT-INF/classes` and `WEB-INF/classes` are
+recognized. Nested JARs remain resources. Duplicate entries, ambiguous
+class paths and damaged class data are rejected.
+
+Signed JARs and archives with executable launcher prefixes are read-only.
+An edit to a class with a version override in a multi-release JAR is
+rejected to prevent different runtimes from silently running different
+edits. Scans cover the base classes only. Inspect versioned callers and
+external dependencies separately.
+
+To run the original unsigned JAR with a prepared patch, use the batch
+agent even for a one-class change.
+
+```bash
+java -jar "$cli" bundle "$out/input.jar" "$template" "$out/fix.zip" \
+    --expect "$digest"
+java -Xverify:all "-javaagent:$agent=batch=$out/fix.zip" -jar "$out/input.jar"
+```
+
+The [agent restrictions](#publish-the-classes-together) still apply.
+Choose offline output when an executable JAR uses a custom class loader.
 
 ## Choosing a type and an overload
 
@@ -301,6 +348,74 @@ processing and implicit compilation are disabled. A missing class, mismatched
 baseline, compilation error or change in the emitted class names aborts the
 operation before publication. Callers outside this set remain unchanged.
 
+### Discover callers without sources
+
+The following example uses the setup from [Rebuild the source set](#rebuild-the-source-set).
+It packages the original owner and the direct callers. The scanner needs
+only their class files and the compiled `NewLimits` template.
+
+```bash
+jar cf "$out/routes.jar" -C "$out/classes" vendor/Limits.class \
+    -C "$out/classes" client/Route.class
+java -jar "$cli" scan "$out/routes.jar" "$rule" > "$out/uses.txt"
+javap -p -s -c -cp "$out/routes.jar" client.Route vendor.Limits
+```
+
+The review file pins both input and template hashes. A row has the field
+name, the exact selector, a class-level clue, the available source line
+and a zero-based instruction number. A missing line or field-only
+position is shown as `-1`. Scanning also works on class directories.
+
+| Clue | Interpretation |
+| --- | --- |
+| `owner-reference` | The constant pool names the owner without a matching member reference or declared signature |
+| `owner` | The use is inside the declaring class |
+| `alias-reference` | The class refers to a possible copy of the constant in another class |
+| `owner-member` | A field or method reference can explain the owner's class entry |
+| `signature` | A field or method descriptor mentions the owner |
+| `value-only` | Only the old value matches |
+| `string-switch` | A hash dispatch makes editing an isolated switch literal unsafe |
+
+**No clue proves provenance.** A unique load in a class mentioning the
+owner can still be a literal. Code such as `LIMIT * 2` can leave the
+owner's name while storing only the folded number. The scan cannot
+recover that expression. Use trusted source when available, especially
+for annotations, concatenations and folded values. A method dispatching
+on a string hash gets `!` rows and requires source rebuilding.
+
+Change the leading `?` to `+` on the verified rows. In the example,
+select these four sites and keep the rest unchanged.
+
+| Field | Selector |
+| --- | --- |
+| MAX | `vendor.Limits#current()I@1` |
+| MAX | `client.Route#limit()I@1` |
+| MAX | `client.Route#choose(Z)I@1` |
+| UNIT | `client.Route#unit()Ljava/lang/String;@1` |
+
+The second load in `choose` and the equal value in `other` must stay at
+seven. Approve at least one site per edited field. The CLI rescans the
+input and checks all selected rows. An untouched review, duplicate sites
+or a stale input or template aborts before output is published.
+Use `--uses` in place of `--expect` for this workflow.
+
+```bash
+java -jar "$cli" apply "$out/routes.jar" "$rule" "$out/routes-new.jar" \
+    --uses "$out/uses.txt"
+java -Xverify:all -cp "$out/check:$out/routes-new.jar" \
+    io.jflux.examples.ConstantCheck patched binary
+java -jar "$cli" bundle "$out/routes.jar" "$rule" "$out/routes.zip" \
+    --uses "$out/uses.txt"
+java -Xverify:all "-javaagent:$agent=batch=$out/routes.zip" \
+    -cp "$out/check:$out/routes.jar" io.jflux.examples.ConstantCheck patched binary
+```
+
+The equivalent Java calls are `Constants.scan(classes, template)` and
+`Constants.apply(classes, template, selected)`. Pass the selected subset of
+the scan results for the same inputs. Store the digests yourself when
+persisting API selections. Use `Weaver.applyAll(classes, template)` for a
+regular template or a template with explicit `@Inlined` sites.
+
 ### Select direct uses in class files
 
 When only binaries are available, inspect the callers with `javap -p -s -c`.
@@ -326,8 +441,14 @@ final class BinaryLimits {
 | `client.Route#limit()I` | Select a specific JVM method descriptor |
 | `client.Route#choose@1` | Select the first matching load in instruction order |
 | `client.Other#ALIAS` | Update a static final copy of the same type and value |
+| `client.Other#ALIAS:I` | Select an integer field even if a method has the same name |
+| `client.Counter#add(I)I@inc1` | Select an encoded `iinc` operand |
+| `client.Kind#id(I)I@case1` | Select an integer switch key |
 
-Occurrences are one-based and count only explicit loads of the old value.
+Occurrences are one-based and counted separately for loads, increments
+and switch keys that match the old value. Direct writes and returns to
+known narrow integer types are checked for overflow. Switch key collisions
+are rejected. A large increment expands to an equivalent integer addition.
 Use binary names such as `app.Outer$Inner`. Every constant needs an explicit
 site list. Include all direct uses, including reads of any alias. Missing,
 ambiguous, stale and overlapping selections fail. A site is a claim by the
@@ -382,7 +503,8 @@ var all = Constants.rebuild(classes, newLimitsBytes, sourceDirectory);
 var selected = Constants.apply(directClasses, binaryLimitsBytes);
 ```
 
-Run `bash scripts/constants.sh 25` to check both paths after building.
+Run `bash scripts/constants.sh 25` and `bash scripts/jars.sh 25` to check both
+paths and the executable archive after building.
 
 ## Adding a handler to a selected expression
 

@@ -55,6 +55,37 @@ For a mixed-parameter example, run `./gradlew :examples:runTypes` or
 [Patch template](examples/src/main/java/io/jflux/examples/Bonus.java) ·
 [CLI and agent guide](docs/usage.md)
 
+## Patch a third-party JAR
+
+Use the same `@Patch` template. The new JAR keeps the manifest, entry point
+and resources. The original archive stays untouched.
+
+```sh
+cli=cli/build/libs/cli.jar
+digest=$(java -jar "$cli" hash vendor.jar)
+java -jar "$cli" apply vendor.jar Bonus.class fixed.jar --expect "$digest"
+```
+
+Pin the reviewed input hash in a real build. Signed JARs and archives with
+launcher prefixes are read-only. Version-overridden classes cannot be
+edited individually. Nested JARs stay intact.
+
+Without source, scan for possible uses of the constants in a template.
+
+```sh
+java -jar "$cli" scan vendor.jar NewLimits.class > uses.txt
+```
+
+Review the generated descriptors and locations. Change `?` to `+` only for
+confirmed uses. The list pins both hashes. A matching value or class name
+alone cannot prove that a literal came from the field.
+
+```sh
+java -jar "$cli" apply vendor.jar NewLimits.class limits.jar --uses uses.txt
+```
+
+[JAR example](docs/usage.md#patch-a-third-party-jar) · [Caller discovery](docs/usage.md#discover-callers-without-sources) · [Agent startup](benchmarks/README.md#jar-agent-startup)
+
 ## How edits work
 
 | Marker | What it selects |

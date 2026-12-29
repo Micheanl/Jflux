@@ -6,6 +6,7 @@ import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
 import java.util.Arrays;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public final class Agent implements ClassFileTransformer {
@@ -42,8 +43,20 @@ public final class Agent implements ClassFileTransformer {
         if (entry == null) {
             throw new IOException("Missing " + name + " in " + zip.getName());
         }
+        return read(zip, entry);
+    }
+
+    static byte[] read(ZipFile zip, ZipEntry entry) throws IOException {
         try (var in = zip.getInputStream(entry)) {
-            return in.readAllBytes();
+            long size = entry.getSize();
+            if (size >= 0 && size <= 8192) {
+                byte[] bytes = new byte[(int) size];
+                if (in.readNBytes(bytes, 0, bytes.length) == size && in.read() == -1) return bytes;
+            } else {
+                byte[] bytes = in.readAllBytes();
+                if (size < 0 || bytes.length == size) return bytes;
+            }
+            throw new IOException("Wrong size for " + entry.getName());
         }
     }
 

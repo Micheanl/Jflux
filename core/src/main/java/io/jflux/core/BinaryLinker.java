@@ -10,19 +10,19 @@ import java.lang.classfile.Instruction;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.attribute.ConstantValueAttribute;
-import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.constant.ConstantDesc;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.jflux.core.Weaver.require;
 
 final class BinaryLinker {
     private final ClassModel model;
     private final Map<String, Constants.Edit> fields = new HashMap<>();
-    private final Map<String, Map<Integer, ConstantDesc>> methods = new HashMap<>();
+    private final Map<String, Map<Integer, Map<ConstantDesc, ConstantDesc>>> methods = new HashMap<>();
 
     private BinaryLinker(ClassModel model) {
         this.model = model;
@@ -54,39 +54,34 @@ final class BinaryLinker {
 
     private void select(String site, Constants.Edit edit) {
         int suffix = site.lastIndexOf('@');
-        int occurrence = suffix < 0 ? 0 : Integer.parseInt(site.substring(suffix + 1));
-        require(suffix < 0 || occurrence > 0, "Occurrences start at 1 in " + site);
+        String occurrence = suffix < 0 ? null : site.substring(suffix + 1);
         String member = suffix < 0 ? site : site.substring(0, suffix);
         var candidates = model.methods().stream()
                 .filter(method -> method.methodName().equalsString(member) || key(method).equals(member)).toList();
         for (var field : model.fields()) {
-            if (!field.fieldName().equalsString(member)) continue;
+            if (!field.fieldName().equalsString(member)
+                    && !member.equals(field.fieldName().stringValue() + ":" + field.fieldType().stringValue())) continue;
             require(candidates.isEmpty() && suffix < 0 && field.fieldType().equalsString(edit.descriptor())
                     && Constants.value(field).equals(edit.before()), "Ambiguous or incompatible field " + site);
-            changeField(member, edit);
+            changeField(field.fieldName().stringValue(), edit);
             return;
         }
         require(candidates.size() == 1, "Expected one method for " + site + ", found " + candidates.size());
         var method = candidates.getFirst();
-        var code = method.code().orElseThrow(() -> new IllegalArgumentException("Missing code for " + site));
-        int position = -1;
-        int selected = -1;
-        int count = 0;
-        for (var element : code) {
-            if (!(element instanceof Instruction op)) continue;
-            position++;
-            if (op instanceof ConstantInstruction load && edit.before().equals(load.constantValue())) {
-                count++;
-                if (occurrence == 0 || count == occurrence) selected = position;
-            }
-        }
-        require(selected >= 0 && (occurrence != 0 || count == 1),
-                "Expected a unique old value in " + site + ", found " + count);
+        require(method.code().isPresent(), "Missing code for " + site);
+        var uses = ConstantSite.find(method, Set.of(edit.before()));
+        require(!uses.stringSwitch(), "Rebuild string switches from source: " + site);
+        var matches = uses.hits().stream().filter(hit -> occurrence == null
+                ? Character.isDigit(hit.suffix().charAt(0)) : hit.suffix().equals(occurrence)).toList();
+        require(matches.size() == 1, "Expected a unique old value in " + site + ", found " + matches.size());
+        var match = matches.getFirst();
+        match.checkRange(method, edit.after());
         var sites = methods.computeIfAbsent(key(method), ignored -> new HashMap<>());
-        require(sites.putIfAbsent(selected, edit.after()) == null, "Overlapping constant edits in " + site);
+        var edits = sites.computeIfAbsent(match.position(), ignored -> new HashMap<>());
+        require(edits.putIfAbsent(edit.before(), edit.after()) == null, "Overlapping constant edits in " + site);
     }
 
-    private static String key(MethodModel method) {
+    static String key(MethodModel method) {
         return method.methodName().stringValue() + method.methodType().stringValue();
     }
 
@@ -114,7 +109,7 @@ final class BinaryLinker {
         return output;
     }
 
-    private static CodeTransform replace(Map<Integer, ConstantDesc> sites) {
+    private static CodeTransform replace(Map<Integer, Map<ConstantDesc, ConstantDesc>> sites) {
         return CodeTransform.ofStateful(() -> new CodeTransform() {
             private int index;
 
@@ -122,7 +117,7 @@ final class BinaryLinker {
             public void accept(CodeBuilder out, CodeElement element) {
                 var replacement = element instanceof Instruction ? sites.get(index++) : null;
                 if (replacement == null) out.with(element);
-                else out.loadConstant(replacement);
+                else ConstantSite.replace(out, (Instruction) element, replacement);
             }
         });
     }

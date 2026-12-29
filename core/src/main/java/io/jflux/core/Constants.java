@@ -13,6 +13,8 @@ import java.lang.classfile.Opcode;
 import java.lang.constant.ConstantDesc;
 import java.lang.reflect.AccessFlag;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +38,27 @@ public final class Constants {
 
     private record Plan(String owner, ClassModel target, List<Edit> edits) {}
 
+    public record Candidate(String field, String site, String evidence, int line, int instruction) {}
+
+    public static List<Candidate> scan(Map<String, byte[]> original, byte[] template) {
+        var plan = plan(original, template);
+        return ConstantScan.find(original, plan.owner, plan.edits);
+    }
+
+    public static Map<String, byte[]> apply(Map<String, byte[]> original, byte[] template, List<Candidate> selected) {
+        var plan = plan(original, template);
+        var available = new HashSet<>(ConstantScan.find(original, plan.owner, plan.edits));
+        var uses = new LinkedHashMap<String, List<String>>();
+        for (var candidate : selected) {
+            require(!candidate.evidence.equals("string-switch"), "Rebuild string switches from source");
+            require(available.remove(candidate), "Duplicate or stale selection " + candidate.site());
+            uses.computeIfAbsent(candidate.field(), ignored -> new ArrayList<>()).add(candidate.site());
+        }
+        var edits = plan.edits.stream().map(edit -> new Edit(edit.name, edit.descriptor, edit.before, edit.after,
+                uses.getOrDefault(edit.name, List.of()))).toList();
+        return BinaryLinker.apply(original, plan.owner, plan.target, edits);
+    }
+
     public static Map<String, byte[]> apply(Map<String, byte[]> original, byte[] template) {
         var plan = plan(original, template);
         return BinaryLinker.apply(original, plan.owner, plan.target, plan.edits);
@@ -49,18 +72,17 @@ public final class Constants {
         return SourceLinker.rebuild(original, sources, plan.owner, values);
     }
 
+    static boolean isTemplate(ClassModel rules) {
+        if (rules.fields().isEmpty()) return false;
+        if (rules.fields().stream().anyMatch(f -> !uses(f).isEmpty())) return true;
+        return rules.methods().stream().allMatch(m -> m.methodName().equalsString("<init>") && !Constructor.isTemplate(m))
+                && rules.fields().stream().allMatch(f -> f.findAttribute(Attributes.constantValue()).isPresent());
+    }
+
     private static Plan plan(Map<String, byte[]> original, byte[] template) {
         var file = ClassFile.of();
         var rules = file.parse(template);
-        var owner = rules.findAttribute(Attributes.runtimeInvisibleAnnotations()).stream()
-                .flatMap(attribute -> attribute.annotations().stream())
-                .filter(annotation -> annotation.className().equalsString(Patch.class.descriptorString()))
-                .flatMap(annotation -> annotation.elements().stream())
-                .filter(element -> element.name().equalsString("value"))
-                .map(element -> ((AnnotationValue.OfClass) element.value()).classSymbol().descriptorString())
-                .filter(type -> type.startsWith("L"))
-                .map(type -> type.substring(1, type.length() - 1).replace('/', '.'))
-                .findFirst().orElseThrow(() -> new IllegalArgumentException("Expected @Patch on constant template"));
+        var owner = owner(rules);
         for (var method : rules.methods()) {
             require(method.methodName().equalsString("<init>") && method.methodType().equalsString("()V"),
                     "Keep constant declarations in a separate template");
@@ -83,6 +105,18 @@ public final class Constants {
             edits.put(name, new Edit(name, field.fieldType().stringValue(), before, after, uses(rule)));
         }
         return new Plan(owner, target, List.copyOf(edits.values()));
+    }
+
+    static String owner(ClassModel rules) {
+        return rules.findAttribute(Attributes.runtimeInvisibleAnnotations()).stream()
+                .flatMap(attribute -> attribute.annotations().stream())
+                .filter(annotation -> annotation.className().equalsString(Patch.class.descriptorString()))
+                .flatMap(annotation -> annotation.elements().stream())
+                .filter(element -> element.name().equalsString("value"))
+                .map(element -> ((AnnotationValue.OfClass) element.value()).classSymbol().descriptorString())
+                .filter(type -> type.startsWith("L"))
+                .map(type -> type.substring(1, type.length() - 1).replace('/', '.'))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("Expected @Patch on template"));
     }
 
     static ClassModel read(Map<String, byte[]> original, String name) {

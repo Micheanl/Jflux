@@ -1,5 +1,63 @@
 # JFlux benchmarks
 
+## JAR agent startup
+
+The largest fixture reached its first verified result **9.6% sooner**
+with the new agent. Smaller fixtures did not show a repeatable gain.
+The earlier agent is from
+[`8054750`](https://github.com/Micheanl/Jflux/commit/8054750f5402784f546f307ea9d613af88102acf).
+The benchmark used OpenJDK 25.0.2 on Linux x86-64, Ryzen 9 7945HX.
+
+[BatchStartup.java](BatchStartup.java) builds an unsigned application
+JAR and a replacement ZIP. Each observation starts a fresh JVM and
+executes every patched class. The timer starts immediately before process
+creation and stops when the child prints `ready` after checking every
+result. The driver also requires a successful exit. Fixture compilation
+and ZIP creation happen before timing. One class uses the original
+single-class protocol. Larger sets use the batch agent.
+
+Each size used two runs of 60 pairs, each after five warmup pairs, with
+randomized order within each pair. Times below are in milliseconds.
+The last column gives the median of the 120 paired differences and a 95%
+bootstrap interval from 3,000 resamples. Negative values favor the update.
+
+| Classes | Old median | New median | Old p95 | New p95 | Paired change [95% CI] |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 49.45 | 49.23 | 57.16 | 57.47 | −0.19 [−0.91, +0.99] |
+| 2 | 54.49 | 53.82 | 63.39 | 63.83 | +1.02 [−0.32, +1.91] |
+| 64 | 75.59 | 75.64 | 90.17 | 90.56 | −1.33 [−2.72, +0.22] |
+| 256 | 119.37 | 107.96 | 139.02 | 130.34 | −12.43 [−13.99, −9.08] |
+
+For 256 classes the two median comparisons were 119.57 → 106.02 and
+119.37 → 109.72 ms. The new agent won 99 of 120 pairs. An early trial
+suggested an improvement for 64 classes that the larger study could
+not confirm. The results describe short processes loading many small
+classes from one local JAR, with files already in the OS cache.
+
+During profiling, class path preflight took about 15.5 ms on the
+64-class fixture. The agent now indexes module packages once, reads
+small ZIP entries into sized buffers and reuses a local JAR handle
+when consecutive resolved resources identify the same JAR and version.
+Every target still gets a class path lookup, original byte check and
+signature check. The agent JAR grew from 8,657 to 11,065 bytes.
+
+To repeat, build `:agent:jar` at the baseline in a separate checkout,
+set `before` to its absolute JAR path, then run the following in the
+new checkout. Adjust the CPU list to match the host.
+
+```bash
+./gradlew :agent:jar
+javac -proc:none -d benchmarks/build/startup benchmarks/BatchStartup.java
+for seed in 25 26; do
+    for count in 1 2 64 256; do
+        taskset -c 24,26 java -Djava.awt.headless=true \
+            -cp benchmarks/build/startup BatchStartup \
+            "$before" agent/build/libs/agent.jar "$count" 60 "$seed" \
+            > "benchmarks/build/startup/$seed-$count.csv"
+    done
+done
+```
+
 ## Compiler and agent comparison
 
 Measurements below compare the constant-support revision with

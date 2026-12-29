@@ -48,6 +48,34 @@ attack(10) = 27, defend(10) = 23102, reward(12) = 11
 对照[原始类](examples/src/main/java/vendor/Combat.java)和
 [补丁模板](examples/src/main/java/io/jflux/examples/Bonus.java)即可看到修改范围。
 
+## 直接改写第三方 JAR
+
+用原来的 `@Patch` 模板。生成新 JAR 时保留主清单、启动入口和资源，原包保持不变。
+
+```sh
+cli=cli/build/libs/cli.jar
+digest=$(java -jar "$cli" hash vendor.jar)
+java -jar "$cli" apply vendor.jar Bonus.class fixed.jar --expect "$digest"
+```
+
+实际构建时固定已审查版本的哈希。已签名或带启动脚本前缀的 JAR 仅可扫描。
+多版本 JAR 中有版本覆盖的类禁止单独改写。嵌套 JAR 按资源保留。
+
+没有源码时，用普通 `static final` 常量模板自动查找候选位置。
+
+```sh
+java -jar "$cli" scan vendor.jar NewLimits.class > uses.txt
+```
+
+检查清单里自动生成的方法签名、行号和指令位置。把确认要改的行从 `?` 改为 `+`，
+再执行下面的命令。清单会校验 JAR 和模板的哈希。仅凭同值或类名无法证明引用来源。
+
+```sh
+java -jar "$cli" apply vendor.jar NewLimits.class limits.jar --uses uses.txt
+```
+
+[完整 JAR 示例](docs/usage.md#patch-a-third-party-jar) · [无源码扫描](docs/usage.md#discover-callers-without-sources) · [Agent 启动实测](benchmarks/README.md#jar-agent-startup)
+
 ## 多参数和对象
 
 支持全部八种基本类型、对象和数组。

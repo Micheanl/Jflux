@@ -65,6 +65,17 @@ public final class Weaver {
         }
     }
 
+    public static Map<String, byte[]> applyAll(Map<String, byte[]> classes, byte[] patch) {
+        var rules = PATCHES.parse(patch);
+        if (Constants.isTemplate(rules)) return Constants.apply(classes, patch);
+        var name = Constants.owner(rules);
+        var original = classes.get(name);
+        require(original != null, "Missing target class " + name);
+        var result = new HashMap<>(classes);
+        result.put(name, apply(original, patch));
+        return Map.copyOf(result);
+    }
+
     public static byte[] apply(byte[] original, byte[] patch) {
         var file = ClassFile.of();
         var target = file.parse(original);

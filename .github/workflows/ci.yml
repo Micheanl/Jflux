@@ -39,9 +39,12 @@ jobs:
         run: |
           ./gradlew --no-daemon :benchmarks:measureWeave -Pquick=true
           java -Djava.awt.headless=true -cp examples/build/classes/java/main benchmarks/Startup.java Defaults 1
+          java -Djava.awt.headless=true benchmarks/BatchStartup.java agent/build/libs/agent.jar agent/build/libs/agent.jar 2 1 25
       - name: Compare generated instructions with hand-edited Java
         run: bash scripts/verify-bytecode.sh
       - name: Check transformed classes on four JVMs
         run: bash scripts/compatibility.sh 8 17 21 25
       - name: Check constant owners and callers with and without sources
         run: bash scripts/constants.sh 8 17 21 25
+      - name: Scan and patch executable JARs on four JVMs
+        run: bash scripts/jars.sh 8 17 21 25

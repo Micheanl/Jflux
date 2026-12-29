@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.lang.classfile.ClassFile;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSigner;
@@ -50,6 +52,25 @@ final class AgentTest {
             }
         }
         return new Agent(path.toString());
+    }
+
+    @Test
+    void rejectsIncorrectUncompressedSizesBeforeInstalling() throws IOException {
+        var path = directory.resolve("wrong-size.zip");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
+            for (String name : List.of("original.class", "patched.class")) {
+                zip.putNextEntry(new ZipEntry(name));
+                zip.write(ORIGINAL);
+                zip.closeEntry();
+            }
+        }
+        var archive = ByteBuffer.wrap(Files.readAllBytes(path)).order(ByteOrder.LITTLE_ENDIAN);
+        int directoryStart = archive.getInt(archive.limit() - ZipEntry.ENDHDR + ZipEntry.ENDOFF);
+        for (int size : new int[]{ORIGINAL.length - 1, ORIGINAL.length + 1, 8193}) {
+            archive.putInt(directoryStart + ZipEntry.CENLEN, size);
+            Files.write(path, archive.array());
+            assertThrows(IOException.class, () -> new Agent(path.toString()));
+        }
     }
 
     @Test

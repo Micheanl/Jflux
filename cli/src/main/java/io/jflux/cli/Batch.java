@@ -1,7 +1,5 @@
 package io.jflux.cli;
 
-import io.jflux.core.Constants;
-
 import java.io.IOException;
 import java.lang.classfile.ClassFile;
 import java.nio.charset.StandardCharsets;
@@ -49,9 +47,8 @@ record Batch(Map<String, byte[]> classes) {
         return HexFormat.of().formatHex(tree.digest());
     }
 
-    void write(Path output, byte[] template, boolean bundle, Path sources) throws IOException {
+    void write(Path output, Map<String, byte[]> patched, boolean bundle) throws IOException {
         if (Files.exists(output, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(output.toString());
-        var patched = sources == null ? Constants.apply(classes, template) : Constants.rebuild(classes, template, sources);
         var parent = output.toAbsolutePath().getParent();
         var temp = bundle ? Files.createTempFile(parent, ".jflux-", ".zip")
                 : Files.createTempDirectory(parent, ".jflux-");

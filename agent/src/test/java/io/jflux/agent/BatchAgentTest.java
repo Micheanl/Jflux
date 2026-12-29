@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
@@ -46,6 +47,43 @@ class BatchAgentTest {
         assertThrows(IOException.class, () -> agent(Map.of("patched/" + FIRST, FIRST)));
         assertThrows(IOException.class, () -> agent(Map.of("original/" + FIRST, FIRST, "patched/" + FIRST, SECOND)));
         assertThrows(IOException.class, () -> agent(Map.of()));
+    }
+
+    private URL jar(Map<String, String> types) throws IOException {
+        var path = Files.createTempFile(temp, "third party ", ".jar");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
+            for (var type : types.entrySet()) {
+                zip.putNextEntry(new ZipEntry(type.getKey() + ".class"));
+                zip.write(bytes(type.getValue()));
+                zip.closeEntry();
+            }
+        }
+        return path.toUri().toURL();
+    }
+
+    private static boolean matches(BatchAgent agent, URL... urls) throws IOException {
+        try (var loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader())) {
+            return agent.matches(loader);
+        }
+    }
+
+    @Test
+    void checksEveryJarEntryAndRespectsTheClassPathOrder() throws Exception {
+        var agent = agent(Map.of("original/" + FIRST, FIRST, "patched/" + FIRST, FIRST,
+                "original/" + SECOND, SECOND, "patched/" + SECOND, SECOND));
+        var complete = jar(Map.of(FIRST, FIRST, SECOND, SECOND));
+        var left = jar(Map.of(FIRST, FIRST));
+        var right = jar(Map.of(SECOND, SECOND));
+        assertTrue(matches(agent, complete));
+        assertTrue(matches(agent, left, right));
+        assertFalse(matches(agent, left));
+        for (String name : new String[]{FIRST, SECOND}) {
+            var stale = jar(Map.of(name, name.equals(FIRST) ? SECOND : FIRST));
+            assertFalse(matches(agent, stale, complete));
+            assertTrue(matches(agent, complete, stale));
+        }
+        assertFalse(matches(agent, jar(Map.of(FIRST, FIRST, SECOND, FIRST))));
+        assertFalse(matches(agent, jar(Map.of(FIRST, SECOND, SECOND, SECOND))));
     }
 
     @Test
